@@ -1,0 +1,295 @@
+// =============================================================================
+// commodore64.h - Commodore 64 System Emulation
+// Copyright (C) 2025 - Released under The Unlicense
+// =============================================================================
+
+#ifndef COMMODORE64_H
+#define COMMODORE64_H
+
+#include <cstdint>
+#include <string>
+#include <functional>
+#include <vector>
+#include <cstring>
+#include <memory>
+
+#include "cpu_6502.h"
+#include "commodore1541.h"
+#include "VICII.h"
+#include "sid_6581.h"
+#include "cia_6526.h"
+
+// =============================================================================
+// CRT File Structures
+// =============================================================================
+#pragma pack(push, 1)
+struct CrtHeader {
+	char signature[16];
+	uint32_t header_len;
+	uint16_t version;
+	uint16_t hardware_type;
+	uint8_t exrom;
+	uint8_t game;
+	uint8_t reserved[6];
+	char name[32];
+};
+
+struct CrtChipHeader {
+	char signature[4];
+	uint32_t packet_len;
+	uint16_t chip_type;
+	uint16_t bank;
+	uint16_t load_addr;
+	uint16_t size;
+};
+#pragma pack(pop)
+
+// =============================================================================
+// Cartridge Types
+// =============================================================================
+enum CartridgeType {
+	CART_NONE = -1,
+	CART_NORMAL = 0,
+	CART_ACTION_REPLAY = 1,
+	CART_KCS_POWER = 2,
+	CART_FINAL_CARTRIDGE_III = 3,
+	CART_SIMONS_BASIC = 4,
+	CART_OCEAN_TYPE_1 = 5,
+	CART_EXPERT = 6,
+	CART_FUN_PLAY = 7,
+	CART_SUPER_GAMES = 8,
+	CART_ATOMIC_POWER = 9,
+	CART_EPYX_FASTLOAD = 10,
+	CART_WESTERMANN = 11,
+	CART_REX = 12,
+	CART_FINAL_CARTRIDGE_I = 13,
+	CART_MAGIC_FORMEL = 14,
+	CART_C64_GAME_SYSTEM = 15,
+	CART_WARPSPEED = 16,
+	CART_DINAMIC = 17,
+	CART_ZAXXON = 18,
+	CART_MAGIC_DESK = 19,
+	CART_SUPER_SNAPSHOT_V5 = 20,
+	CART_COMAL80 = 21,
+	CART_STRUCTURED_BASIC = 22,
+	CART_ROSS = 23,
+	CART_DELA_EP64 = 24,
+	CART_DELA_EP7X8 = 25,
+	CART_DELA_EP256 = 26,
+	CART_REX_EP256 = 27,
+	CART_MIKRO_ASSEMBLER = 28,
+	CART_FINAL_CARTRIDGE_PLUS = 29,
+	CART_ACTION_REPLAY4 = 30,
+	CART_STARDOS = 31,
+	CART_EASYFLASH = 32,
+	CART_EASYFLASH_XBANK = 33,
+	CART_CAPTURE = 34,
+	CART_ACTION_REPLAY3 = 35,
+	CART_RETRO_REPLAY = 36,
+	CART_MMC64 = 37,
+	CART_MMC_REPLAY = 38,
+	CART_IDE64 = 39,
+	CART_SUPER_SNAPSHOT_V4 = 40,
+	CART_GMOD2 = 60,
+	CART_GMOD3 = 62,
+	CART_TYPE_MAX
+};
+
+// =============================================================================
+// Cartridge Constants and State
+// =============================================================================
+constexpr size_t CART_MAX_BANKS = 64;
+constexpr size_t CART_BANK_SIZE = 8192;
+
+struct CartridgeState {
+	CartridgeType type = CART_NONE;
+	uint8_t current_bank = 0;
+	uint8_t num_banks = 0;
+	
+	// EasyFlash specific
+	uint8_t easyflash_control = 0;
+	uint8_t easyflash_bank = 0;
+	bool easyflash_jumper = true;
+	uint8_t easyflash_ram[256];
+	// Ocean specific
+	bool ocean_16k_mirror = false;
+	
+	// Generic
+	bool cart_disabled = false;
+	bool ultimax_mode = false;
+	
+	void reset() {
+		current_bank = 0;
+		easyflash_control = 0;
+		easyflash_bank = 0;
+		cart_disabled = false;
+		ultimax_mode = false;
+		ocean_16k_mirror = false;
+		std::memset(easyflash_ram, 0xFF, sizeof(easyflash_ram));
+	}
+};
+
+// =============================================================================
+// System Constants
+// =============================================================================
+constexpr int C64_CPU_FREQ_NTSC = 1022727;
+constexpr int C64_CPU_FREQ_PAL = 985248;
+
+// =============================================================================
+// C64 Keyboard
+// =============================================================================
+class C64Keyboard {
+public:
+	enum KeyCode {
+		C64_KEY_DEL = 0x00, C64_KEY_RETURN = 0x01, C64_KEY_CRSR_LR = 0x02, C64_KEY_F7 = 0x03,
+		C64_KEY_F1 = 0x04, C64_KEY_F3 = 0x05, C64_KEY_F5 = 0x06, C64_KEY_CRSR_UD = 0x07,
+		C64_KEY_3 = 0x08, C64_KEY_W = 0x09, C64_KEY_A = 0x0A, C64_KEY_4 = 0x0B,
+		C64_KEY_Z = 0x0C, C64_KEY_S = 0x0D, C64_KEY_E = 0x0E, C64_KEY_LSHIFT = 0x0F,
+		C64_KEY_5 = 0x10, C64_KEY_R = 0x11, C64_KEY_D = 0x12, C64_KEY_6 = 0x13,
+		C64_KEY_C = 0x14, C64_KEY_F = 0x15, C64_KEY_T = 0x16, C64_KEY_X = 0x17,
+		C64_KEY_7 = 0x18, C64_KEY_Y = 0x19, C64_KEY_G = 0x1A, C64_KEY_8 = 0x1B,
+		C64_KEY_B = 0x1C, C64_KEY_H = 0x1D, C64_KEY_U = 0x1E, C64_KEY_V = 0x1F,
+		C64_KEY_9 = 0x20, C64_KEY_I = 0x21, C64_KEY_J = 0x22, C64_KEY_0 = 0x23,
+		C64_KEY_M = 0x24, C64_KEY_K = 0x25, C64_KEY_O = 0x26, C64_KEY_N = 0x27,
+		C64_KEY_PLUS = 0x28, C64_KEY_P = 0x29, C64_KEY_L = 0x2A, C64_KEY_MINUS = 0x2B,
+		C64_KEY_PERIOD = 0x2C, C64_KEY_COLON = 0x2D, C64_KEY_AT = 0x2E, C64_KEY_COMMA = 0x2F,
+		C64_KEY_POUND = 0x30, C64_KEY_ASTERISK = 0x31, C64_KEY_SEMICOLON = 0x32, C64_KEY_HOME = 0x33,
+		C64_KEY_RSHIFT = 0x34, C64_KEY_EQUALS = 0x35, C64_KEY_UPARROW = 0x36, C64_KEY_SLASH = 0x37,
+		C64_KEY_1 = 0x38, C64_KEY_LEFTARROW = 0x39, C64_KEY_CTRL = 0x3A, C64_KEY_2 = 0x3B,
+		C64_KEY_SPACE = 0x3C, C64_KEY_CBM = 0x3D, C64_KEY_Q = 0x3E, C64_KEY_STOP = 0x3F,
+		C64_KEY_NONE = 0xFF
+	};
+	void reset();
+	void key_down(uint8_t key_code);
+	void key_up(uint8_t key_code);
+	uint8_t scan(uint8_t row_select);
+private:
+	uint8_t matrix[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+};
+
+// =============================================================================
+// C64 Joystick
+// =============================================================================
+class C64Joystick {
+public:
+	enum Button { JOY_UP = 0x01, JOY_DOWN = 0x02, JOY_LEFT = 0x04, JOY_RIGHT = 0x08, JOY_FIRE = 0x10 };
+	void reset();
+	void set_button(Button btn, bool pressed);
+	uint8_t read() const { return state; }
+private:
+	uint8_t state = 0xFF;
+};
+
+// =============================================================================
+// C64 System Bus
+// =============================================================================
+class C64Bus {
+public:
+	uint8_t ram[65536];
+	uint8_t basic_rom[8192];
+	uint8_t kernal_rom[8192];
+	uint8_t char_rom[4096];
+	uint8_t color_ram[1024];
+
+	// Banked cartridge ROM
+	uint8_t cart_rom_l[CART_MAX_BANKS * CART_BANK_SIZE];
+	uint8_t cart_rom_h[CART_MAX_BANKS * CART_BANK_SIZE];
+	CartridgeState cart_state;
+
+	VIC_II vic;
+	CIA_6526 cia1;
+	CIA_6526 cia2;
+	SID_6581 sid;
+	C64Keyboard keyboard;
+	C64Joystick joystick1;
+	C64Joystick joystick2;
+	C1541HLE disk;
+	cpu_6502* cpu = nullptr;
+
+	uint8_t cpu_port_dir = 0x2F;
+	uint8_t cpu_port_data = 0x37;
+	bool is_pal = false;
+	int cycles_per_frame;
+	int cpu_freq;
+	bool vic_irq = false;
+	bool cia1_irq = false;
+	bool cia2_nmi = false;
+	uint8_t cpu_ddr = 0x00;
+	uint8_t cpu_port_val = 0xFF;
+	uint8_t exrom = 1;
+	uint8_t game = 1;
+
+	std::vector<int16_t> audio_buffer;
+	float cycles_per_sample;
+	float sample_cycle_accumulator;
+	int32_t audio_accumulator;
+	int32_t audio_samples_count;
+	int audio_sample_rate = 44100;
+	int audio_fps = 60;
+
+	C64Bus();
+	void set_video_standard(bool pal);
+	void init_audio(int sample_rate, int fps);
+	void setup_cia_callbacks();
+	void update_cpu_irq();
+	bool load_rom(const std::string& path, uint8_t* dest, size_t size);
+	bool load_roms(const std::string& basic_path, const std::string& kernal_path, const std::string& chargen_path);
+	uint8_t read(uint16_t addr);
+	void write(uint16_t addr, uint8_t data);
+	uint8_t read_io(uint16_t addr);
+	void write_io(uint16_t addr, uint8_t data);
+	uint8_t read_cartridge_io(uint16_t addr);
+	void write_cartridge_io(uint16_t addr, uint8_t data);
+	bool execute_cycle();
+	void execute_frame();
+	const uint32_t* get_frame_buffer() const { return vic.frame_buffer; }
+	void reset();
+	bool load_prg(const std::string& path, bool autorun = false);
+	bool load_cartridge(const std::string& path);
+	bool load_cartridge_crt(const std::string& path);
+	bool load_cartridge_bin(const std::string& path, CartridgeType type = CART_NORMAL);
+	void eject_cartridge();
+	void update_cartridge_mapping();
+	static CartridgeType detect_bin_type(size_t file_size);
+	static const char* get_cart_type_name(CartridgeType type);
+};
+
+// =============================================================================
+// C64 System Wrapper
+// =============================================================================
+class C64System {
+public:
+	C64Bus bus;
+	cpu_6502* cpu = nullptr;
+	MemoryReadByte read_handlers[2];
+	MemoryWriteByte write_handlers[2];
+	std::string basic_path = "roms\\basic.901226-01.bin";
+	std::string kernal_path = "roms\\kernal.901227-02.bin";
+	std::string chargen_path = "roms\\characters.901225-01.bin";
+	int mixer_channel_id = 0;
+	bool video_is_pal = false;
+
+	C64System();
+	~C64System();
+	bool init(const std::string& rom_path = "");
+	void reset();
+	void run_frame();
+	void set_video_standard(bool pal);
+	bool is_pal() const { return bus.is_pal; }
+	const uint32_t* get_display() const { return bus.get_frame_buffer(); }
+	void key_down(C64Keyboard::KeyCode key_code);
+	void key_up(C64Keyboard::KeyCode key_code);
+	void set_joystick_button(int port, C64Joystick::Button btn, bool pressed);
+	bool init_joystick();
+	void shutdown_joystick();
+	void update_joystick();
+	bool load_prg(const std::string& path, bool autorun = false);
+	bool load_cartridge(const std::string& path);
+	void eject_cartridge();
+	bool mount_d64(const std::string& path);
+	void set_drive_folder(const std::string& path);
+};
+
+extern C64Bus* g_c64_bus;
+
+#endif // COMMODORE64_H

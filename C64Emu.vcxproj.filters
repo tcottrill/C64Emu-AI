@@ -1,0 +1,130 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <ClCompile Include="WindowCode.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="FrameLimiter.cpp">
+      <Filter>Source Files\System</Filter>
+    </ClCompile>
+    <ClCompile Include="iniFile.cpp">
+      <Filter>Source Files\System</Filter>
+    </ClCompile>
+    <ClCompile Include="Joystick.cpp">
+      <Filter>Source Files\System</Filter>
+    </ClCompile>
+    <ClCompile Include="mixer.cpp">
+      <Filter>Source Files\System</Filter>
+    </ClCompile>
+    <ClCompile Include="rawinput.cpp">
+      <Filter>Source Files\System</Filter>
+    </ClCompile>
+    <ClCompile Include="c64_emu.cpp">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="cia_6526.cpp">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="commodore64.cpp">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="commodore1541.cpp">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="cpu_6502.cpp">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="sid_6581.cpp">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="VICII.cpp">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="sys_log.cpp">
+      <Filter>Source Files\System</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="framework.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="targetver.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Resource.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="WindowCode.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\NES_EMU\FrameLimiter.h">
+      <Filter>Source Files\System</Filter>
+    </ClInclude>
+    <ClInclude Include="iniFile.h">
+      <Filter>Source Files\System</Filter>
+    </ClInclude>
+    <ClInclude Include="joystick.h">
+      <Filter>Source Files\System</Filter>
+    </ClInclude>
+    <ClInclude Include="mixer.h">
+      <Filter>Source Files\System</Filter>
+    </ClInclude>
+    <ClInclude Include="rawinput.h">
+      <Filter>Source Files\System</Filter>
+    </ClInclude>
+    <ClInclude Include="VICII.h">
+      <Filter>Source Files\Emu</Filter>
+    </ClInclude>
+    <ClInclude Include="c64_emu.h">
+      <Filter>Source Files\Emu</Filter>
+    </ClInclude>
+    <ClInclude Include="cia_6526.h">
+      <Filter>Source Files\Emu</Filter>
+    </ClInclude>
+    <ClInclude Include="commodore64.h">
+      <Filter>Source Files\Emu</Filter>
+    </ClInclude>
+    <ClInclude Include="commodore1541.h">
+      <Filter>Source Files\Emu</Filter>
+    </ClInclude>
+    <ClInclude Include="cpu_6502.h">
+      <Filter>Source Files\Emu</Filter>
+    </ClInclude>
+    <ClInclude Include="cpu_fw.h">
+      <Filter>Source Files\Emu</Filter>
+    </ClInclude>
+    <ClInclude Include="sid_6581.h">
+      <Filter>Source Files\Emu</Filter>
+    </ClInclude>
+    <ClInclude Include="sys_log.h">
+      <Filter>Source Files\System</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <Image Include="c64_emulator.ico">
+      <Filter>Resource Files</Filter>
+    </Image>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="Header Files">
+      <UniqueIdentifier>{30ebd17a-a159-496e-8807-348b0bdfff57}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{40210837-db10-4020-b45e-421192ff7bc6}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Resource Files">
+      <UniqueIdentifier>{3d64c3e8-c58a-464c-badf-62f0b3452fb2}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\Emu">
+      <UniqueIdentifier>{8881db57-633d-4b81-950e-9cf6af5df60a}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\System">
+      <UniqueIdentifier>{53822c9e-ce3c-4379-8d1e-62a09dfe3d44}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="C64Emu.rc">
+      <Filter>Resource Files</Filter>
+    </ResourceCompile>
+  </ItemGroup>
+</Project>
