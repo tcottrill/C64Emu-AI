@@ -785,7 +785,9 @@ void VIC_II::draw_pixel()
 					// effective_p: 0,1 -> Pair 3. 2,3 -> Pair 2. etc.
 					int shift = ((7 - effective_p) >> 1) * 2;
 					gfx_pix = (data_byte >> shift) & 3;
-					gfx_is_fg = (gfx_pix != 0);
+					// Only bit-pairs 10 and 11 are foreground for sprite
+					// priority and collisions; 01 counts as background.
+					gfx_is_fg = (gfx_pix & 2) != 0;
 				}
 				else {
 					// Hires char in MCM mode
@@ -805,6 +807,7 @@ void VIC_II::draw_pixel()
 			bool have_sprite_pixel = false;
 			bool top_sprite_behind_fg = false;
 			uint8_t sprite_hit_mask = 0;
+			bool new_collision_irq = false;
 
 			for (int s = 0; s < 8; ++s)
 			{
@@ -834,10 +837,12 @@ void VIC_II::draw_pixel()
 				if (spr_pix == 0) continue;
 				sprite_hit_mask |= (1 << s);
 
-				// Collision with visible foreground graphics
+				// Collision with visible foreground graphics. The IRQ is raised
+				// only when the collision register goes from zero to non-zero
+				// (once per read of $D01F), not on every colliding pixel.
 				if (gfx_is_fg) {
+					if (regs[SDCOL] == 0) { irq_sprite_data = true; new_collision_irq = true; }
 					regs[SDCOL] |= (uint8_t)(1 << s);
-					irq_sprite_data = true;
 				}
 
 				if (!have_sprite_pixel) {
@@ -856,11 +861,11 @@ void VIC_II::draw_pixel()
 			}
 
 			if ((sprite_hit_mask & (sprite_hit_mask - 1)) != 0) {
+				if (regs[SSCOL] == 0) { irq_sprite_sprite = true; new_collision_irq = true; }
 				regs[SSCOL] |= sprite_hit_mask;
-				irq_sprite_sprite = true;
 			}
 
-			if (irq_sprite_data || irq_sprite_sprite) update_interrupts();
+			if (new_collision_irq) update_interrupts();
 
 			// -----------------------------------------------------------------
 			// 3) Final mix

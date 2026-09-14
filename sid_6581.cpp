@@ -283,13 +283,10 @@ uint8_t SID_6581::read(uint8_t reg) {
 			output = 0;
 		}
 		else if (sel == 0x01) { // Triangle
-			if (ctrl & 0x04) { // Ring Mod check (simplified)
-				if (voices[0].accumulator & 0x800000) acc ^= 0xFFFFFF;
-			}
-			if (acc & 0x800000)
-				output = (~acc >> 11) & 0xFFF;
-			else
-				output = (acc >> 11) & 0xFFF;
+			// Voice 3's ring-mod source is voice 2; the MSB selects the fold.
+			uint32_t msb = acc;
+			if (ctrl & 0x04) msb ^= voices[1].accumulator;
+			output = (((msb & 0x800000) ? ~acc : acc) >> 11) & 0xFFF;
 		}
 		else if (sel == 0x02) { // Sawtooth
 			output = (acc >> 12) & 0xFFF;
@@ -579,22 +576,14 @@ uint32_t SID_6581::wave_calc(int v) {
 
 	// Triangle waveform
 	if (ctrl & 0x10) {
-		uint32_t tri_acc = acc;
-
-		// Ring modulation: XOR with modulator MSB
-		if (ctrl & 0x04) {
-			if (voices[mod_v].accumulator & 0x800000) {
-				tri_acc ^= 0xFFFFFF;
-			}
-		}
+		// Ring modulation (reSID): the modulator's MSB only selects the fold
+		// direction. XORing the whole accumulator cancels out through the
+		// fold (fold(~x) == fold(x)) and silently disables ring mod.
+		uint32_t msb = acc;
+		if (ctrl & 0x04) msb ^= voices[mod_v].accumulator;
 
 		// Triangle: fold at midpoint
-		if (tri_acc & 0x800000) {
-			tri = (~tri_acc >> 11) & 0xFFF;
-		}
-		else {
-			tri = (tri_acc >> 11) & 0xFFF;
-		}
+		tri = (((msb & 0x800000) ? ~acc : acc) >> 11) & 0xFFF;
 	}
 
 	// Sawtooth waveform
@@ -810,10 +799,12 @@ int16_t SID_6581::clock() {
 	// DC Blocker
 	// ==========================================================================
 	// Remove DC offset from the output signal
-	// y[n] = x[n] - x[n-1] + 0.999 * y[n-1]
+	// y[n] = x[n] - x[n-1] + a * y[n-1], run once per 1 MHz cycle.
+	// fc = (1 - a) * fs / 2pi: a = 0.999 was a ~160 Hz high-pass that gutted
+	// the bass; 0.99999 puts the corner at ~1.6 Hz.
 
 	int32_t output = mixer_out - prev_sid_output +
-		(int32_t)(0.999f * prev_filtered_output);
+		(int32_t)(0.99999 * prev_filtered_output);
 	prev_sid_output = mixer_out;
 	prev_filtered_output = output;
 
