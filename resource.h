@@ -44,6 +44,10 @@
 //Fullscreen Toggle
 #define IDM_TOGGLE_FULLSCREEN           40026
 
+// Drive mode (low-level emulation vs high-level KERNAL trap)
+#define IDM_DRIVE_LLE                   40030
+#define IDM_DRIVE_HLE                   40031
+
 // Joystick key dialog controls
 #define IDC_JOY_UP                      1001
 #define IDC_JOY_DOWN                    1002

@@ -352,6 +352,12 @@ void UpdateSettingsMenuChecks(HWND hWnd)
 	bool isPal = App_IsPAL();
 	CheckMenuRadioItem(hMenu, IDM_VIDEO_NTSC, IDM_VIDEO_PAL, isPal ? IDM_VIDEO_PAL : IDM_VIDEO_NTSC, MF_BYCOMMAND);
 
+	// Drive mode (gray out low-level if the dos1541 ROM didn't load)
+	CheckMenuRadioItem(hMenu, IDM_DRIVE_LLE, IDM_DRIVE_HLE,
+		App_IsDriveLLE() ? IDM_DRIVE_LLE : IDM_DRIVE_HLE, MF_BYCOMMAND);
+	EnableMenuItem(hMenu, IDM_DRIVE_LLE,
+		MF_BYCOMMAND | (App_DriveLLEAvailable() ? MF_ENABLED : MF_GRAYED));
+
 	// Scale
 	UINT scaleId = IDM_SCALE_3X;
 	if (g_window_scale <= 1) scaleId = IDM_SCALE_1X;
@@ -915,6 +921,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 			}
 			return 0;
 		}
+
+		if (wParam == VK_F11) {
+			App_ToggleWarp();   // manual warp/fast-forward toggle
+			LOG_INFO("F11 (WM_KEYDOWN): warp toggled");
+			return 0;
+		}
 		break;
 
 	case WM_SYSCOMMAND:
@@ -952,6 +964,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 
 		case IDM_VIDEO_NTSC: ChangeVideoStandard(false); break;
 		case IDM_VIDEO_PAL:  ChangeVideoStandard(true); break;
+
+		case IDM_DRIVE_LLE:  App_SetDriveMode(true);  UpdateSettingsMenuChecks(hWnd); break;
+		case IDM_DRIVE_HLE:  App_SetDriveMode(false); UpdateSettingsMenuChecks(hWnd); break;
 
 		case IDM_SCALE_1X: g_window_scale = 1; ResizeWindowClient(hWnd); UpdateSettingsMenuChecks(hWnd); set_config_int("Display", "Scale", g_window_scale); break;
 		case IDM_SCALE_2X: g_window_scale = 2; ResizeWindowClient(hWnd); UpdateSettingsMenuChecks(hWnd); set_config_int("Display", "Scale", g_window_scale); break;

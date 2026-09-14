@@ -127,14 +127,19 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="..\NES_EMU\FrameLimiter.h" />
+    <ClInclude Include="c1541_lle.h" />
     <ClInclude Include="c64_emu.h" />
     <ClInclude Include="cia_6526.h" />
-    <ClInclude Include="commodore1541.h" />
+    <ClInclude Include="commodore1541.h">
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</ExcludedFromBuild>
+    </ClInclude>
     <ClInclude Include="commodore64.h" />
+    <ClInclude Include="iec_bus.h" />
     <ClInclude Include="cpu_6502.h" />
     <ClInclude Include="cpu_fw.h" />
     <ClInclude Include="framework.h" />
     <ClInclude Include="iniFile.h" />
+    <ClInclude Include="gcr_disk.h" />
     <ClInclude Include="joystick.h" />
     <ClInclude Include="mixer.h" />
     <ClInclude Include="rawinput.h" />
@@ -142,22 +147,28 @@
     <ClInclude Include="sid_6581.h" />
     <ClInclude Include="sys_log.h" />
     <ClInclude Include="targetver.h" />
+    <ClInclude Include="via6522.h" />
     <ClInclude Include="VICII.h" />
     <ClInclude Include="WindowCode.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="c1541_lle.cpp" />
     <ClCompile Include="c64_emu.cpp" />
     <ClCompile Include="cia_6526.cpp" />
-    <ClCompile Include="commodore1541.cpp" />
+    <ClCompile Include="commodore1541.cpp">
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</ExcludedFromBuild>
+    </ClCompile>
     <ClCompile Include="commodore64.cpp" />
     <ClCompile Include="cpu_6502.cpp" />
     <ClCompile Include="FrameLimiter.cpp" />
+    <ClCompile Include="gcr_disk.cpp" />
     <ClCompile Include="iniFile.cpp" />
     <ClCompile Include="Joystick.cpp" />
     <ClCompile Include="mixer.cpp" />
     <ClCompile Include="rawinput.cpp" />
     <ClCompile Include="sid_6581.cpp" />
     <ClCompile Include="sys_log.cpp" />
+    <ClCompile Include="via6522.cpp" />
     <ClCompile Include="VICII.cpp" />
     <ClCompile Include="WindowCode.cpp" />
   </ItemGroup>

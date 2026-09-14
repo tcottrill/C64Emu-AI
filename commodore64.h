@@ -18,6 +18,8 @@
 #include "VICII.h"
 #include "sid_6581.h"
 #include "cia_6526.h"
+#include "c1541_lle.h"
+#include "iec_bus.h"
 
 // =============================================================================
 // CRT File Structures
@@ -206,6 +208,17 @@ public:
 	C1541HLE disk;
 	cpu_6502* cpu = nullptr;
 
+	// Low-level 1541 emulation + IEC serial bus coupling.
+	enum DriveMode { DRIVE_HLE, DRIVE_LLE };
+	DriveMode drive_mode = DRIVE_HLE;
+	// Opt-in: when true, the CPU drives the world one cycle at a time (raster-exact,
+	// via the cpu_cycle_thunk callback). Default false = legacy bunched model (the
+	// world advances per master cycle, CPU is debt-stepped) which is proven-stable
+	// for fastloaders. Toggle via C64System::set_cpu_cycle_accurate().
+	bool cpu_cycle_accurate = false;
+	IECBus iec;
+	C1541 drive_lle;
+
 	uint8_t cpu_port_dir = 0x2F;
 	uint8_t cpu_port_data = 0x37;
 	bool is_pal = false;
@@ -219,11 +232,14 @@ public:
 	uint8_t exrom = 1;
 	uint8_t game = 1;
 
+	int cpu_debt = 0;            // CPU cycle-debt carried across the execute_frame loop
+	int drive_clock_accum = 0;   // fractional drive-clock accumulator (1MHz vs cpu_freq)
+
 	std::vector<int16_t> audio_buffer;
-	float cycles_per_sample;
-	float sample_cycle_accumulator;
-	int32_t audio_accumulator;
-	int32_t audio_samples_count;
+	float cycles_per_sample = 0.0f;
+	float sample_cycle_accumulator = 0.0f;
+	int32_t audio_accumulator = 0;
+	int32_t audio_samples_count = 0;
 	int audio_sample_rate = 44100;
 	int audio_fps = 60;
 
@@ -231,6 +247,7 @@ public:
 	void set_video_standard(bool pal);
 	void init_audio(int sample_rate, int fps);
 	void setup_cia_callbacks();
+	void sync_iec_to_cia2();
 	void update_cpu_irq();
 	bool load_rom(const std::string& path, uint8_t* dest, size_t size);
 	bool load_roms(const std::string& basic_path, const std::string& kernal_path, const std::string& chargen_path);
@@ -242,6 +259,11 @@ public:
 	void write_cartridge_io(uint16_t addr, uint8_t data);
 	bool execute_cycle();
 	void execute_frame();
+	bool world_tick();                  // advance all chips + drive/IEC by one cycle; returns bus-available
+	bool frame_done = false;            // set by world_tick when the VIC completes a frame
+	static bool cpu_cycle_thunk(void* user) { return static_cast<C64Bus*>(user)->world_tick(); }
+	// True while the low-level drive is spinning (seeking/reading) -> drives auto-warp.
+	bool drive_active() const { return drive_mode == DRIVE_LLE && drive_lle.motor_on(); }
 	const uint32_t* get_frame_buffer() const { return vic.frame_buffer; }
 	void reset();
 	bool load_prg(const std::string& path, bool autorun = false);
@@ -266,14 +288,20 @@ public:
 	std::string basic_path = "roms\\basic.901226-01.bin";
 	std::string kernal_path = "roms\\kernal.901227-02.bin";
 	std::string chargen_path = "roms\\characters.901225-01.bin";
+	std::string dos1541_path = "roms\\dos1541";
 	int mixer_channel_id = 0;
 	bool video_is_pal = false;
 
 	C64System();
 	~C64System();
 	bool init(const std::string& rom_path = "");
-	void reset();
+	void reset();            // C64 reset only (1541 keeps its disk + state, like real HW)
+	void hard_reset();       // also power-cycle the 1541 (mounted disk image is kept)
 	void run_frame();
+	// Switch the CPU between the legacy bunched model (false, default) and the
+	// raster-exact per-cycle model (true). Registers/clears the per-cycle callback.
+	void set_cpu_cycle_accurate(bool on);
+	bool cpu_cycle_accurate() const { return bus.cpu_cycle_accurate; }
 	void set_video_standard(bool pal);
 	bool is_pal() const { return bus.is_pal; }
 	const uint32_t* get_display() const { return bus.get_frame_buffer(); }

@@ -43,6 +43,15 @@
     <ClCompile Include="sys_log.cpp">
       <Filter>Source Files\System</Filter>
     </ClCompile>
+    <ClCompile Include="via6522.cpp">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="c1541_lle.cpp">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="gcr_disk.cpp">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="framework.h">
@@ -98,6 +107,18 @@
     </ClInclude>
     <ClInclude Include="sys_log.h">
       <Filter>Source Files\System</Filter>
+    </ClInclude>
+    <ClInclude Include="via6522.h">
+      <Filter>Source Files\Emu</Filter>
+    </ClInclude>
+    <ClInclude Include="c1541_lle.h">
+      <Filter>Source Files\Emu</Filter>
+    </ClInclude>
+    <ClInclude Include="gcr_disk.h">
+      <Filter>Source Files\Emu</Filter>
+    </ClInclude>
+    <ClInclude Include="iec_bus.h">
+      <Filter>Source Files\Emu</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>

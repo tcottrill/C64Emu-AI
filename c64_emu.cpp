@@ -32,7 +32,11 @@ static bool g_keys[256] = { false };
 // JOYSTICK CONFIGURATION STATE
 // =============================================================================
 static int g_joystick_port = 2;  // Default to port 2 (most games use this)
-static JoystickKeyScheme g_joy_scheme = JOY_SCHEME_ARROWS;
+// Numpad is the default keyboard-joystick so the arrow keys stay free to act as
+// the C64 cursor keys (CRSR up/down/left/right). App_KeyCallback diverts any key
+// matching the active scheme away from the keyboard matrix (see IsJoystickKey),
+// so an arrows-based scheme would otherwise swallow the cursor keys entirely.
+static JoystickKeyScheme g_joy_scheme = JOY_SCHEME_NUMPAD;
 
 // Preset key configurations
 static const JoystickKeyConfig g_joy_preset_arrows = {
@@ -411,6 +415,26 @@ void App_SetVideoStandard(bool pal)
 
 bool App_IsPAL() { return g_video_is_pal; }
 int  App_GetFPS() { return g_video_fps; }
+
+// --- Drive mode (low-level 1541 vs high-level KERNAL-trap) --------------------
+static std::string g_mounted_disk;     // last mounted .d64 (re-mounted on mode switch)
+
+bool App_DriveLLEAvailable() { return g_c64 && g_c64->bus.drive_lle.rom_loaded(); }
+bool App_IsDriveLLE()        { return g_c64 && g_c64->bus.drive_mode == C64Bus::DRIVE_LLE; }
+
+void App_SetDriveMode(bool lle)
+{
+	if (!g_c64) return;
+	if (lle && !g_c64->bus.drive_lle.rom_loaded()) {
+		LOG_ERROR("Cannot select low-level drive: dos1541 ROM not loaded");
+		return;                          // can't go LLE without the DOS ROM
+	}
+	g_c64->bus.drive_mode = lle ? C64Bus::DRIVE_LLE : C64Bus::DRIVE_HLE;
+	set_config_string("Drive", "Mode", lle ? "lle" : "hle");
+	LOG_INFO("Drive mode -> %s", lle ? "LLE" : "HLE");
+	// Re-mount the current disk into the now-active drive so it's ready to use.
+	if (!g_mounted_disk.empty()) g_c64->mount_d64(g_mounted_disk);
+}
 bool App_IsRomLoaded() { return g_romLoaded; }
 
 const uint32_t* App_GetDisplayBuffer()
@@ -660,7 +684,7 @@ bool App_Init() {
 		LOG_INFO("Loaded ini: Joystick.Port=%d", g_joystick_port);
 
 		// Joystick key scheme
-		int schemeVal = get_config_int("Joystick", "KeyScheme", (int)JOY_SCHEME_ARROWS);
+		int schemeVal = get_config_int("Joystick", "KeyScheme", (int)JOY_SCHEME_NUMPAD);
 		if (schemeVal >= (int)JOY_SCHEME_ARROWS && schemeVal <= (int)JOY_SCHEME_CUSTOM)
 			g_joy_scheme = (JoystickKeyScheme)schemeVal;
 		else
@@ -693,6 +717,52 @@ bool App_Init() {
 
 	g_c64->set_video_standard(g_video_is_pal);
 
+	// Cycle-accurate CPU/VIC mode (opt-in). Enable with ini [CPU] CycleAccurate=1
+	// or the "-cycle" command-line switch; default off = the proven bunched model.
+	// Makes the CPU drive the VIC one cycle at a time so mid-screen raster effects
+	// land on the exact cycle (the legacy model bunches a whole instruction first).
+	{
+		bool cycle_accurate = get_config_int("CPU", "CycleAccurate", 0) != 0;
+		std::wstring cl = GetCommandLineW();
+		if (cl.find(L"-cycle") != std::wstring::npos || cl.find(L"/cycle") != std::wstring::npos)
+			cycle_accurate = true;
+		g_c64->set_cpu_cycle_accurate(cycle_accurate);
+		LOG_INFO("CPU cycle-accurate mode: %s", cycle_accurate ? "ON" : "off");
+	}
+
+	// Drive mode override from ini (lle/hle). Auto-selection happened in
+	// C64System::init based on whether the DOS ROM loaded. The ini can force
+	// hle, or force lle only if the DOS ROM actually loaded.
+	{
+		std::string driveStr = get_config_string("Drive", "Mode", "auto");
+		if (driveStr == "hle") {
+			g_c64->bus.drive_mode = C64Bus::DRIVE_HLE;
+			LOG_INFO("Loaded ini: Drive.Mode=hle (forced HLE)");
+		}
+		else if (driveStr == "lle") {
+			if (g_c64->bus.drive_lle.rom_loaded()) {
+				g_c64->bus.drive_mode = C64Bus::DRIVE_LLE;
+				LOG_INFO("Loaded ini: Drive.Mode=lle (forced LLE)");
+			}
+			else {
+				g_c64->bus.drive_mode = C64Bus::DRIVE_HLE;
+				LOG_ERROR("Loaded ini: Drive.Mode=lle requested but DOS ROM not loaded - using HLE");
+			}
+		}
+		else {
+			LOG_INFO("Loaded ini: Drive.Mode=%s (auto: %s)", driveStr.c_str(),
+				g_c64->bus.drive_mode == C64Bus::DRIVE_LLE ? "LLE" : "HLE");
+		}
+	}
+
+	// Auto-warp while the LLE drive loads (32x fast-forward; display/audio stay
+	// at normal rate). Set [Drive] WarpOnDisk=0 in the ini to run the drive in
+	// lock-step real time - authentic 1541 speed (~400 B/s), for watching timed
+	// loader behavior exactly as on hardware. F11 manual warp still available.
+	App_SetWarpOnDisk(get_config_int("Drive", "WarpOnDisk", 1) != 0);
+	LOG_INFO("Loaded ini: Drive.WarpOnDisk=%d (auto fast-forward while loading: %s)",
+		App_GetWarpOnDisk() ? 1 : 0, App_GetWarpOnDisk() ? "on" : "off");
+
 	if (!g_c64->init_joystick()) {
 		LOG_ERROR("Joystick init failed");
 	}
@@ -701,13 +771,33 @@ bool App_Init() {
 	return true;
 }
 
+// --- Warp / fast-forward -----------------------------------------------------
+// The standard 1541 is ~400 bytes/sec, so a disk load takes tens of seconds in
+// real time. "Warp" runs extra emulation frames per displayed frame: the display
+// still refreshes at 50/60fps (FrameLimiter unchanged) but emulation races ahead.
+static bool g_warp_on_disk = true;    // auto-warp while the LLE drive is loading
+static bool g_warp_hold    = false;   // manual warp (toggled by hotkey/menu)
+static const int WARP_MULTIPLIER = 32; // ~32x while active (a 45s load -> ~1.5s)
+
+bool App_WarpActive() {
+	if (!g_c64 || !g_romLoaded) return false;
+	if (g_warp_hold) return true;
+	return g_warp_on_disk && g_c64->bus.drive_active();
+}
+void App_ToggleWarp()        { g_warp_hold = !g_warp_hold; }
+void App_SetWarpOnDisk(bool on) { g_warp_on_disk = on; }
+bool App_GetWarpOnDisk()     { return g_warp_on_disk; }
+
 void App_Update() {
 	UpdateJoystick();
 
 	if (g_c64 && g_romLoaded) {
-		g_c64->run_frame();
-
-		// Push Audio
+		int frames = App_WarpActive() ? WARP_MULTIPLIER : 1;
+		for (int i = 0; i < frames; ++i) {
+			g_c64->run_frame();
+		}
+		// Push only the final frame's audio buffer (it is cleared each frame), so
+		// the mixer gets one buffer per display frame -> fast-forwarded audio.
 		if (g_audio_inited && g_sid_stream_id >= 0 && !g_c64->bus.audio_buffer.empty()) {
 			stream_update(g_sid_stream_id, g_c64->bus.audio_buffer.data());
 		}
@@ -820,10 +910,10 @@ void App_LoadDiskDialog(HWND hWnd)
 	ofn.hwndOwner = hWnd;
 	ofn.lpstrFile = szFile;
 	ofn.nMaxFile = MAX_PATH;
-	ofn.lpstrFilter = L"D64 Disk Image (*.d64)\0*.d64\0All Files\0*.*\0";
+	ofn.lpstrFilter = L"Disk Images (*.d64;*.g64)\0*.d64;*.g64\0D64 Sector Image (*.d64)\0*.d64\0G64 Raw-GCR Image (*.g64)\0*.g64\0All Files\0*.*\0";
 	ofn.nFilterIndex = 1;
 	ofn.lpstrInitialDir = szCurrentDir;
-	ofn.lpstrTitle = L"Load Disk Image";
+	ofn.lpstrTitle = L"Load Disk Image (.d64 / .g64)";
 	ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
 
 	if (GetOpenFileName(&ofn))
@@ -832,6 +922,7 @@ void App_LoadDiskDialog(HWND hWnd)
 		WideCharToMultiByte(CP_UTF8, 0, ofn.lpstrFile, -1, narrowPath, MAX_PATH, nullptr, nullptr);
 
 		if (g_c64 && g_c64->mount_d64(narrowPath)) {
+			g_mounted_disk = narrowPath;   // remember for drive-mode re-mount
 			MessageBox(hWnd, L"Disk mounted. Use LOAD\"$\",8 to list.", L"Disk Loaded", MB_OK);
 		}
 		else {

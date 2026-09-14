@@ -54,6 +54,12 @@ BEGIN
         MENUITEM "&NTSC Video",                    IDM_VIDEO_NTSC
         MENUITEM "&PAL Video",                     IDM_VIDEO_PAL
         MENUITEM SEPARATOR
+        POPUP "&Drive"
+        BEGIN
+            MENUITEM "&Low-level (1541)",          IDM_DRIVE_LLE
+            MENUITEM "&High-level (HLE)",          IDM_DRIVE_HLE
+        END
+        MENUITEM SEPARATOR
         POPUP "&Scale"
         BEGIN
             MENUITEM "&1x",                        IDM_SCALE_1X

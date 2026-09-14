@@ -46,6 +46,17 @@ bool App_Init();
 void App_Shutdown();
 void App_Update(); // Runs emulation frame + audio update
 
+// Warp / fast-forward (speeds up the slow standard 1541 loads)
+void App_ToggleWarp();          // manual warp on/off (F11)
+bool App_WarpActive();          // currently warping?
+void App_SetWarpOnDisk(bool on);// auto-warp while the drive loads (default on)
+bool App_GetWarpOnDisk();
+
+// Drive mode: low-level 1541 emulation vs high-level KERNAL trap (HLE)
+void App_SetDriveMode(bool lle);   // switch drive + re-mount current disk + persist
+bool App_IsDriveLLE();             // is the low-level drive active?
+bool App_DriveLLEAvailable();      // is the dos1541 ROM loaded (LLE possible)?
+
 // Input
 void App_KeyCallback(int vk_key, int scancode, int action, int mods);
 

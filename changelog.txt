@@ -1,0 +1,35 @@
+## C64Emu — 1541 LLE drive & 6502 core accuracy update (2026-07-10)
+
+### 1541 drive (LLE)
+- BYTE-READY now pulses VIA2 CA1 (loaders polling $1C0D work); reading $1C01 clears it
+- SO/V-flag gated on SOE (VIA2 CA2), as protections expect; fixed scrambled CA2 mode decode in VIA
+- Cycle-accurate mode (-cycle) now also cycle-steps the drive CPU (was C64-only)
+- Drive clocked at true 1.000 MHz vs C64 clock in BOTH execution modes (default mode ran 1:1)
+- D64 error-info images (175531/197376 bytes) supported: FDC error codes 20/21/22/23/27/29
+  reproduced in the rebuilt GCR for copy-protection checks; error table preserved on write-back
+- Density bits (VIA2 PB5/PB6) now set the read-clock byte rate; wrong density or unformatted
+  track reads as noise (protection checks)
+- IEC bus wiring respects DDRB; ATNA configured as input floats high (fixes ESI-loader
+  transfers, e.g. Maniac Mansion, where DATA was pinned low)
+- Real 1541 partial address decoding: ROM mirrored at $8000-$BFFF, VIA registers mirrored
+  every 16 bytes, open-bus reads
+- Write gate driven by actual CB2 line level; VIA T1 one-shot keeps counting after underflow;
+  ORA/ORB accesses clear port flags per datasheet; reg $F = no-handshake ORA; PA/PB input
+  latching (ACR bits 0/1); ACR bit 5 external T2 counting
+
+### 6502 CPU core (also backported to AAE)
+- Fixed AHX ($93/$9F) writing to a wrong address on every execution; SHX/SHY/SHS gained the
+  correct page-cross target behavior
+- NMOS $82/$C2/$E2 are now 2-byte NOPs (were 1-byte, desyncing the instruction stream)
+- RTI no longer delays a pending IRQ by one instruction
+- BRK no longer clears the decimal flag on NMOS (65C02-only behavior)
+- NMOS $x2 opcodes now JAM (halt at crash site) like real hardware
+- Removed per-execution log spam for undocumented NOPs
+
+### App
+- New ini setting: [Drive] WarpOnDisk=0 disables the 32x auto fast-forward during LLE disk
+  loads (run loads at authentic 1541 speed); F11 manual warp unchanged
+
+### Tests
+- New test_d64err (error-info GCR verification) added to the regression suite; full suite
+  green: GCR codec, DOS boot/status, ATN IRQ, directory load, disk swap, SAVE round-trip

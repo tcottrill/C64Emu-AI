@@ -1,0 +1,35 @@
+# Build intermediates
+*.obj
+*.pdb
+*.ipdb
+*.iobj
+*.ilk
+*.res
+*.tlog
+*.lastbuildstate
+*.recipe
+*.log
+C64Emu/
+x64/Debug/
+Win32/
+.vs/
+
+# Test executables (sources and run_tests.bat are tracked)
+tests/*.exe
+tests/*.obj
+
+# Local backups, archives and reference material
+bak/
+*.zip
+*.7z
+*.bak
+*.pdf
+
+# Copyrighted ROM images and disk/cart images (keep the placeholder note)
+x64/Release/roms/*
+!x64/Release/roms/Please these roms here from Zimmers.txt
+x64/Release/games/
+
+# Local tooling state
+.claude/
+*.user

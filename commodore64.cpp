@@ -12,9 +12,10 @@
 #include <iostream>
 #include <algorithm> // for std::clamp
 #include <cmath>     // for filter math
-#include <algorithm>
 #include <cctype>
 #include <filesystem>
+
+
 namespace fs = std::filesystem;
 
 // =============================================================================
@@ -30,47 +31,27 @@ namespace fs = std::filesystem;
 #endif
 #endif
 
-// EasyFlash memory config table from VICE.
-// Index bits:
-//   bit3 = jumper
-//   bit2 = mode
-//   bit1 = !exrom
-//   bit0 = game
-//
-// Returned cfg is a small enum used by ApplyEasyFlashConfig().
-static const uint8_t g_easyflash_memconfig[16] = {
-	3, 3, 3, 3,
-	2, 2, 0, 2,
-	3, 3, 3, 1,
-	3, 3, 0, 3
-};
-
-
 static void ApplyEasyFlashConfig(C64Bus* bus, uint8_t reg02)
 {
-	const uint8_t idx = (bus->cart_state.easyflash_jumper ? 8 : 0) | (reg02 & 0x07);
-	const uint8_t cfg = g_easyflash_memconfig[idx];
-
-	// IMPORTANT:
-	// This mapping must match the cfg values produced by the VICE table above.
+	// EasyFlash control register $DE02:  bit0 = GAME, bit1 = EXROM, bit2 = MODE,
+	// bit7 = LED.  /EXROM is always driven by the EXROM bit.  /GAME is driven by the
+	// GAME bit when MODE=1, and by the boot jumper only when MODE=0 (boot).  Lines are
+	// active-low; bus->exrom/game use 0 = asserted (ROM mapped in).
 	//
-	// cfg meanings (matching VICE EasyFlash behavior):
-	//   0 = Ultimax  (EXROM=1 GAME=0)
-	//   1 = 8K       (EXROM=0 GAME=1)
-	//   2 = 16K      (EXROM=0 GAME=0)
-	//   3 = Off      (EXROM=1 GAME=1)
-	switch (cfg) {
-	default:
-	case 2: bus->exrom = 0; bus->game = 0; break; // 16K
-	case 1: bus->exrom = 0; bus->game = 1; break; // 8K
-	case 0: bus->exrom = 1; bus->game = 0; break; // Ultimax
-	case 3: bus->exrom = 1; bus->game = 1; break; // Off
-	}
+	// Computed straight from the spec — the old 16-entry table folded the jumper into
+	// the index for MODE=1 too, so a normal 16K config ($87) wrongly became "off" and
+	// the cart banked itself out (e.g. the Maniac Mansion EasyFlash conversion).
+	const int game_bit  = (reg02 >> 0) & 1;
+	const int exrom_bit = (reg02 >> 1) & 1;
+	const int mode      = (reg02 >> 2) & 1;
 
-	bus->cart_state.cart_disabled = (cfg == 3);
+	bus->exrom = exrom_bit ? 0 : 1;                         // EXROM bit set -> /EXROM active
+	bus->game  = mode ? (game_bit ? 0 : 1)                  // MODE=1: GAME from the GAME bit
+	                  : (bus->cart_state.easyflash_jumper ? 0 : 1);  // MODE=0: GAME from jumper
+	bus->cart_state.cart_disabled = (bus->exrom == 1 && bus->game == 1);
 
-	LOG_DEBUG("EASYFLASH: reg02=$%02X idx=%u cfg=%u -> EXROM=%u GAME=%u disabled=%d",
-		reg02, idx, cfg, bus->exrom, bus->game, bus->cart_state.cart_disabled ? 1 : 0);
+	LOG_DEBUG("EASYFLASH: reg02=$%02X mode=%d -> EXROM=%u GAME=%u disabled=%d",
+		reg02, mode, bus->exrom, bus->game, bus->cart_state.cart_disabled ? 1 : 0);
 }
 
 
@@ -213,6 +194,8 @@ C64Bus::C64Bus() {
 
 	// Setup VIC memory pointers
 	vic.set_memory(ram, char_rom, color_ram);
+	// HLE drive needs a back-pointer to the bus, or check_traps() bails on its
+	// first line (!bus) and never intercepts the KERNAL -> "DEVICE NOT PRESENT".
 	disk.set_bus(this);
 	// CHANGED: Center the 320x200 image inside the 384x262 NTSC frame
 	// X Offset 96: Centers the main graphics (starts ~cycle 16/px 128)
@@ -296,21 +279,21 @@ void C64Bus::setup_cia_callbacks() {
 		uint8_t bank_bits = (~data) & 0x03;
 		uint16_t vic_bank = bank_bits * 0x4000;
 		vic.set_vic_bank(vic_bank);
+		if (drive_mode == DRIVE_LLE) {
+			uint8_t out = data & dir;             // only actively-driven bits
+			iec.atn_c64  = (out & 0x08) != 0;     // PA3 ATN out
+			iec.clk_c64  = (out & 0x10) != 0;     // PA4 CLK out
+			iec.data_c64 = (out & 0x20) != 0;     // PA5 DATA out
+		}
 		};
 
 	// CIA2 NMI -> CPU NMI
 	cia2.irq_callback = [this](bool active) {
-		// NMI is edge-triggered (High-to-Low on hardware,
-		// usually modelled as active-edge in emulators).
-		// If your CIA sends 'true' for active (low voltage),
-		// we trigger on the transition to active.
-
-		if (active && !cia2_nmi) {
-			// Rising edge of the interrupt signal
-			if (cpu) cpu->nmi6502();
-
-			// LOG_DEBUG("[BUS] CIA2 NMI Triggered");
-		}
+		// NMI pin: the core latches the inactive->active edge itself and takes
+		// it at the next instruction boundary. This callback fires from inside
+		// world_tick() (mid-instruction in cycle-accurate mode), so it must not
+		// call nmi6502() directly.
+		if (cpu) cpu->set_nmi_line(active);
 		cia2_nmi = active;
 		};
 
@@ -321,15 +304,17 @@ void C64Bus::setup_cia_callbacks() {
 		};
 }
 
+void C64Bus::sync_iec_to_cia2() {
+	uint8_t in = 0xFF;                         // released lines read high
+	if (iec.clk_low())  in &= ~0x40;           // PA6 CLK in -> 0 when low
+	if (iec.data_low()) in &= ~0x80;           // PA7 DATA in -> 0 when low
+	cia2.set_port_a_input(in);
+}
+
 void C64Bus::update_cpu_irq() {
-	if (cpu) {
-		if (vic_irq || cia1_irq) {
-			cpu->irq6502(IRQ_HOLD);
-		}
-		else {
-			cpu->m6502clearpendingint();
-		}
-	}
+	// Level-sensitive IRQ pin: the core samples it every bus cycle and polls
+	// before an instruction's last cycle, as the NMOS 6502 does.
+	if (cpu) cpu->set_irq_line(vic_irq || cia1_irq);
 }
 
 bool C64Bus::load_rom(const std::string& path, uint8_t* dest, size_t size) {
@@ -339,6 +324,11 @@ bool C64Bus::load_rom(const std::string& path, uint8_t* dest, size_t size) {
 		return false;
 	}
 	file.read(reinterpret_cast<char*>(dest), size);
+	if ((size_t)file.gcount() != size) {
+		LOG_ERROR("ROM short read: %s (%lld of %zu bytes)",
+			path.c_str(), (long long)file.gcount(), size);
+		return false;
+	}
 	LOG_INFO("Loaded ROM: %s (%zu bytes)", path.c_str(), size);
 	return true;
 }
@@ -352,6 +342,8 @@ bool C64Bus::load_roms(const std::string& basic_path,
 	success &= load_rom(chargen_path, char_rom, sizeof(char_rom));
 	return success;
 }
+
+int g_d012_recent = 0;   // counts down after a CPU read of $D012 (raster); see world_tick BA logic
 
 uint8_t C64Bus::read(uint16_t addr) {
 	// 6510 On-Chip Ports
@@ -397,14 +389,18 @@ uint8_t C64Bus::read(uint16_t addr) {
 	// =========================================================================
 	if (!exrom && game) {
 		if (addr >= 0x8000 && addr <= 0x9FFF) {
+			// ROML is only mapped when the CPU port keeps LORAM+HIRAM high. If the
+			// program banks the cartridge out, $8000-$9FFF reads the RAM underneath.
+			if (loram && hiram) {
+				// Zaxxon special: bank select on read
+				if (cart_state.type == CART_ZAXXON) {
+					cart_state.current_bank = (addr >= 0x9000) ? 1 : 0;
+					bank_offset = (size_t)cart_state.current_bank * (size_t)CART_BANK_SIZE;
+				}
 
-			// Zaxxon special: bank select on read
-			if (cart_state.type == CART_ZAXXON) {
-				cart_state.current_bank = (addr >= 0x9000) ? 1 : 0;
-				bank_offset = (size_t)cart_state.current_bank * (size_t)CART_BANK_SIZE;
+				return cart_rom_l[bank_offset + (size_t)(addr - 0x8000)];
 			}
-
-			return cart_rom_l[bank_offset + (size_t)(addr - 0x8000)];
+			return ram[addr];
 		}
 	}
 
@@ -413,7 +409,12 @@ uint8_t C64Bus::read(uint16_t addr) {
 	// =========================================================================
 	if (!exrom && !game) {
 		if (addr >= 0x8000 && addr <= 0x9FFF) {
-			return cart_rom_l[bank_offset + (size_t)(addr - 0x8000)];
+			// ROML needs LORAM+HIRAM; banked out -> RAM underneath. (ROMH below is
+			// gated on HIRAM only, matching the 16K cartridge config.)
+			if (loram && hiram) {
+				return cart_rom_l[bank_offset + (size_t)(addr - 0x8000)];
+			}
+			return ram[addr];
 		}
 
 		if (addr >= 0xA000 && addr <= 0xBFFF) {
@@ -492,6 +493,15 @@ void C64Bus::write(uint16_t addr, uint8_t data) {
 	bool hiram = (banking & 0x02) != 0;
 	bool charen = (banking & 0x04) != 0;
 
+	// Ultimax (EXROM=1, GAME=0): I/O at $D000-$DFFF is always mapped (CHAREN
+	// irrelevant); RAM exists only at $0000-$0FFF; cartridge ROM and the unmapped
+	// holes ignore writes.
+	if (exrom && !game) {
+		if (addr >= 0xD000 && addr <= 0xDFFF) { write_io(addr, data); return; }
+		if (addr < 0x1000) ram[addr] = data;
+		return;
+	}
+
 	// I/O Area writes
 	if (addr >= 0xD000 && addr <= 0xDFFF) {
 		if ((loram || hiram) && charen) {
@@ -507,6 +517,9 @@ void C64Bus::write(uint16_t addr, uint8_t data) {
 uint8_t C64Bus::read_io(uint16_t addr) {
 	// VIC-II ($D000-$D3FF, mirrored)
 	if (addr >= 0xD000 && addr <= 0xD3FF) {
+		// A read of $D012 (raster) marks a raster-aware loader trying to dodge
+		// bad lines -> the BA-stun suppression below keys off this.
+		if ((addr & 0x3F) == 0x12) g_d012_recent = 1000;
 		return vic.read(addr & 0x3F);
 	}
 
@@ -624,58 +637,168 @@ bool C64Bus::execute_cycle() {
 	return frame_complete;
 }
 
-// In commodore64.cpp :: C64Bus::execute_frame()
+// Advance everything except the CPU by one C64 cycle. This is the body of the
+// old execute_cycle() plus the per-cycle drive/IEC tail that used to live in
+// execute_frame(). Registered as the CPU's cycle callback (cpu_cycle_thunk) so
+// the CPU drives the whole machine one cycle at a time. Returns bus-available:
+// false -> a CPU read stalls this cycle (VIC bad line / sprite DMA).
+// --- debug: IEC edge ring trace (records serial-line changes during a load) ---
+#include <cstdio>
+bool g_iec_trace_on = false;
+bool g_disable_ba = false;                 // debug: force bus-available (no VIC bad-line CPU stun)
+void set_disable_ba(bool b) { g_disable_ba = b; }
+namespace {
+	struct IecEdge { uint8_t st; uint16_t c64pc, drvpc; };
+	IecEdge s_iec_ring[1024];
+	int s_iec_head = 0, s_iec_count = 0;
+	uint8_t s_iec_last = 0xFF;
+	// drive sector-chain trace: (current track/sector, next-link track/sector) at $064A
+	struct ChainPt { uint8_t ct, cs, nt, ns; };
+	ChainPt s_chain[400];
+	int s_chain_n = 0;
+	uint16_t s_dpc_last = 0;
+}
+void set_iec_trace(bool on) { g_iec_trace_on = on; s_iec_last = 0xFF; s_iec_head = 0; s_iec_count = 0; s_chain_n = 0; s_dpc_last = 0; }
+void dump_chain_trace() {
+	int n = s_chain_n < 400 ? s_chain_n : 400;
+	std::printf("  --- drive sector chain (cur t/s -> next-link t/s), %d entries ---\n", n);
+	for (int i = 0; i < n; ++i)
+		std::printf("    t%2d s%2d  ->  t%2d s%2d\n", s_chain[i].ct, s_chain[i].cs, s_chain[i].nt, s_chain[i].ns);
+}
+void dump_iec_trace() {
+	int n = s_iec_count < 1024 ? s_iec_count : 1024;
+	int start = (s_iec_head - n + 1024) % 1024;
+	std::printf("  --- IEC edge trace (last %d changes: ATN CLK DATA  C64pc DRVpc) ---\n", n);
+	for (int i = 0; i < n; ++i) {
+		IecEdge& e = s_iec_ring[(start + i) % 1024];
+		std::printf("    ATN=%d CLK=%d DATA=%d  C64=$%04X DRV=$%04X\n",
+			e.st & 1, (e.st >> 1) & 1, (e.st >> 2) & 1, e.c64pc, e.drvpc);
+	}
+}
+
+bool C64Bus::world_tick() {
+	bool fc = vic.execute_cycle();
+	cia1.execute_cycle();
+	cia2.execute_cycle();
+	if (fc) { cia1.tod_tick(); cia2.tod_tick(); frame_done = true; }
+
+	int16_t sample = sid.clock();
+	audio_accumulator += sample;
+	audio_samples_count++;
+	sample_cycle_accumulator += 1.0f;
+	if (sample_cycle_accumulator >= cycles_per_sample) {
+		sample_cycle_accumulator -= cycles_per_sample;
+		if (audio_samples_count > 0)
+			audio_buffer.push_back((int16_t)(audio_accumulator / audio_samples_count));
+		audio_accumulator = 0;
+		audio_samples_count = 0;
+	}
+
+	if (drive_mode == DRIVE_LLE) {
+		// Clock the drive at its true 1.000 MHz against the C64 clock using an
+		// exact integer accumulator (every C64 cycle adds 1,000,000; each drive
+		// tick costs cpu_freq). Timed fastloader transfers need this ratio.
+		drive_clock_accum += 1000000;
+		while (drive_clock_accum >= cpu_freq) {
+			drive_clock_accum -= cpu_freq;
+			drive_lle.tick();
+		}
+		sync_iec_to_cia2();      // publish combined bus -> CIA2 PA inputs
+	}
+
+	if (g_iec_trace_on) {
+		uint16_t dpc = drive_lle.cpu_pc();
+		if (dpc == 0x064A && s_dpc_last != 0x064A && s_chain_n < 400)
+			s_chain[s_chain_n++] = { drive_lle.dbg_read(0x18), drive_lle.dbg_read(0x19),
+									 drive_lle.dbg_read(0x06), drive_lle.dbg_read(0x07) };
+		s_dpc_last = dpc;
+		uint8_t st = (uint8_t)((iec.atn_low() ? 1 : 0) | (iec.clk_low() ? 2 : 0) | (iec.data_low() ? 4 : 0));
+		if (st != s_iec_last) {
+			s_iec_last = st;
+			s_iec_ring[s_iec_head] = { st, cpu ? cpu->get_pc() : (uint16_t)0, drive_lle.cpu_pc() };
+			s_iec_head = (s_iec_head + 1) % 1024;
+			if (s_iec_count < 1024) s_iec_count++;
+		}
+	}
+
+	// Suppress the VIC bad-line CPU stun ONLY for a raster-synchronized fastloader
+	// that is actively dodging bad lines (it polls $D012 -> g_d012_recent > 0)
+	// during an LLE transfer (motor on). Such loaders time their serial bit-bang
+	// assuming their chosen lines are NOT stunned, and the LLE can't reproduce the
+	// stun cycle-exactly, so the stun corrupts them. Loaders that do NOT poll the
+	// raster (e.g. the ESI crack of Defender of the Crown) rely on the normal stun
+	// timing and are left untouched. Gameplay (motor off) is never affected.
+	if (g_d012_recent > 0) g_d012_recent--;
+	if (g_disable_ba) return true;
+	if (drive_mode == DRIVE_LLE && drive_lle.motor_on() && g_d012_recent > 0) return true;
+	return !vic.is_ba_low();     // false -> CPU read stalls this cycle
+}
 
 void C64Bus::execute_frame() {
 	audio_buffer.clear();
-	int cycles_done = 0;
 
-	while (cycles_done < cycles_per_frame) {
-		bool ba = !vic.is_ba_low();
+	// --- Legacy bunched model (DEFAULT) -------------------------------------
+	// Advance the world one master cycle at a time and debt-step the CPU when the
+	// bus is available. Proven-stable for the LLE fastloaders; the cycle-accurate
+	// loop inversion below is opt-in. Mirrors the pre-cycle-accuracy code path.
+	if (!cpu_cycle_accurate) {
+		int cycles_done = 0;
+		while (cycles_done < cycles_per_frame) {
+			bool ba = !vic.is_ba_low();
 
-		// --- 1541 HLE Trap Check ---
-		// If handled (returns true), we simulate RTS and skip the instruction.
-		if (cpu && disk.check_traps()) {
-			// Add a small cycle penalty to simulate KERNAL overhead
-			cycles_done += 30;
+			// Street Rod fix: a raster-synchronized fastloader (it polls $D012 ->
+			// g_d012_recent) times its serial bit-bang assuming its chosen lines are
+			// NOT bad-line-stunned; the LLE drive can't reproduce the stun timing
+			// cycle-exactly, so the stun corrupts the transfer. Skip the stun for such
+			// loaders during an active LLE transfer (motor on). Stun-reliant loaders
+			// (no $D012 poll, e.g. Defender of the Crown) and gameplay (motor off) are
+			// left exactly as before.
+			if (drive_mode == DRIVE_LLE && drive_lle.motor_on() && g_d012_recent > 0) ba = true;
+			if (g_d012_recent > 0) g_d012_recent--;
+
+			// 1541 HLE trap: simulate KERNAL overhead and skip the instruction.
+			if (drive_mode == DRIVE_HLE && cpu && disk.check_traps()) {
+				cycles_done += 30;
+				continue;
+			}
+
+			execute_cycle();                 // VIC + CIA + SID + audio (no drive)
+
+			if (cpu && ba) {
+				if (cpu_debt <= 0) cpu_debt = cpu->step6502();
+				cpu_debt--;
+			}
+
+			if (drive_mode == DRIVE_LLE) {
+				// Clock the drive at its true 1.000 MHz against the C64 clock (PAL
+				// 985248 / NTSC 1022727 Hz) with an exact integer accumulator - the
+				// same ratio the cycle-accurate path uses. A plain 1:1 tick runs the
+				// drive 1.5% slow (PAL) / 2.3% fast (NTSC), enough to corrupt the
+				// tail of a timed fastloader byte window.
+				drive_clock_accum += 1000000;
+				while (drive_clock_accum >= cpu_freq) {
+					drive_clock_accum -= cpu_freq;
+					drive_lle.tick();        // 1 drive cycle
+				}
+				sync_iec_to_cia2();          // publish combined bus -> CIA2 PA inputs
+			}
+
+			cycles_done++;
+		}
+		return;
+	}
+
+	// --- Raster-exact per-cycle model (OPT-IN) ------------------------------
+	// The CPU drives the world: step6502() calls world_tick once per cycle (and
+	// spins it during BA stalls). The frame ends when the VIC completes a frame.
+	frame_done = false;
+	while (!frame_done) {
+		if (cpu && drive_mode == DRIVE_HLE && disk.check_traps()) {
+			for (int i = 0; i < 30 && !frame_done; ++i) world_tick();
 			continue;
 		}
-
-		// Execute system chips
-		execute_cycle();
-
-		if (cpu && ba) {
-			// Check for Tight Loop Hangs
-		   /*
-		   uint16_t pc = cpu->get_pc();
-		   if (pc == last_pc) {
-			   same_pc_count++;
-			   if (same_pc_count > 2000) {
-					// Game is likely stuck waiting for a register change
-					uint8_t opcode = read(pc);
-					LOG_ERROR("[CPU] HANG DETECTED at $%04X (Opcode $%02X)", pc, opcode);
-
-					// Dump suspicious IO registers
-					LOG_ERROR("[CPU] SID OSC3: $%02X, CIA2 ICR: $%02X",
-					   sid.read(0x1B), cia2.read(0x0D));
-
-					same_pc_count = 0; // Reset to avoid log spam
-			   }
-		   } else {
-			   last_pc = pc;
-			   same_pc_count = 0;
-		   }
-		   */
-
-		   // ... cpu step ...
-			static int cpu_debt = 0;
-			if (cpu_debt <= 0) {
-				cpu_debt = cpu->step6502();
-			}
-			cpu_debt--;
-		}
-
-		cycles_done++;
+		if (cpu) cpu->step6502();
+		else     world_tick();   // no CPU attached: still advance video/audio/chips
 	}
 }
 
@@ -700,9 +823,31 @@ void C64Bus::reset() {
 	joystick1.reset();
 	joystick2.reset();
 
+	cpu_debt = 0;                 // don't carry CPU cycle-debt across a reset
+	drive_clock_accum = 0;
+	vic.set_vic_bank(0);         // CIA2 PA isn't written until the KERNAL runs; default bank 0
+
 	if (cpu) cpu->reset6502();
 
-	LOG_INFO("C64 System Reset");
+	// EasyFlash: a C64 reset returns the control register to its boot state, so the
+	// cart re-boots in Ultimax from bank 0 ROMH (the cart's code reprograms $DE02).
+	if (cart_state.type == CART_EASYFLASH) {
+		cart_state.easyflash_control = 0;
+		cart_state.easyflash_bank = 0;
+		cart_state.current_bank = 0;
+		exrom = 1; game = 0;
+		cart_state.cart_disabled = false;
+	}
+
+	iec.reset();
+	// A C64 reset does NOT reset the 1541: on real hardware the C64 RESET line never
+	// reaches the drive (it's a separate device on the serial bus). The drive keeps
+	// its RAM, CPU, head position and mounted disk across a C64 reset — so a floppy
+	// stays detected and fast-load cartridges that uploaded drive code survive a
+	// reset. The drive is power-on-reset once in C64System::init(); call
+	// C64System::hard_reset() to also power-cycle the drive.
+
+	LOG_INFO("C64 System Reset (1541 left running)");
 }
 
 bool C64Bus::load_prg(const std::string& path, bool autorun)
@@ -911,6 +1056,11 @@ bool C64Bus::load_cartridge_crt(const std::string& path) {
 		uint16_t load_addr = CART_SWAP16(chip.load_addr);
 		uint16_t size = CART_SWAP16(chip.size);
 
+		// Guard against a malformed packet_len underflowing the subtraction.
+		if (packet_len < sizeof(CrtChipHeader)) {
+			LOG_ERROR("CRT: bad packet_len %u (< header)", packet_len);
+			break;
+		}
 		size_t data_size = packet_len - sizeof(CrtChipHeader);
 		if (data_size > size) data_size = size;
 
@@ -969,17 +1119,16 @@ bool C64Bus::load_cartridge_crt(const std::string& path) {
 		break;
 
 	case CART_EASYFLASH:
-		if (cart_state.easyflash_jumper) {
-			exrom = 1;
-			game = 0;  // Ultimax mode for boot
-		}
 		cart_state.easyflash_control = 0;
 		cart_state.easyflash_bank = 0;
+		cart_state.current_bank = 0;
 		std::memset(cart_state.easyflash_ram, 0xFF, 256);
-		// Force a known boot mapping so vectors come from cart.
-		// (Game code will quickly program DE02 anyway.)
-		cart_state.easyflash_control = 0x06;
-		ApplyEasyFlashConfig(this, cart_state.easyflash_control);
+		// Boot in Ultimax: the reset vector at $FFFC comes from cart bank 0 ROMH
+		// ($E000-$FFFF). The cart's own boot code reprograms $DE02 immediately
+		// (handled spec-correctly by ApplyEasyFlashConfig).
+		exrom = 1;
+		game = 0;
+		cart_state.cart_disabled = false;
 		break;
 
 	case CART_OCEAN_TYPE_1:
@@ -1149,13 +1298,12 @@ bool C64Bus::load_cartridge_bin(const std::string& path, CartridgeType type) {
 		cart_state.num_banks = (uint8_t)num_banks;
 		cart_state.easyflash_control = 0;
 		cart_state.easyflash_bank = 0;
+		cart_state.current_bank = 0;
 		std::memset(cart_state.easyflash_ram, 0xFF, 256);
-		ApplyEasyFlashConfig(this, cart_state.easyflash_control);
-
-		if (cart_state.easyflash_jumper) {
-			exrom = 1;
-			game = 0;
-		}
+		// Boot in Ultimax: reset vector comes from cart bank 0 ROMH.
+		exrom = 1;
+		game = 0;
+		cart_state.cart_disabled = false;
 		LOG_INFO("  Loaded %zu EasyFlash banks", num_banks);
 	}
 	break;
@@ -1369,6 +1517,10 @@ C64System::C64System() {
 	cpu = new cpu_6502(bus.ram, read_handlers, write_handlers, 0xFFFF, 0, CPU_6510);
 	cpu->set_6510_port_callback(c64_port_callback);
 	bus.cpu = cpu;
+	// The per-cycle callback is registered only when cycle-accurate mode is enabled
+	// (default off = bunched model). Toggle via C64System::set_cpu_cycle_accurate().
+	if (bus.cpu_cycle_accurate)
+		bus.cpu->set_cycle_callback(&C64Bus::cpu_cycle_thunk, &bus);
 }
 
 C64System::~C64System() {
@@ -1389,9 +1541,22 @@ bool C64System::init(const std::string& rom_path) {
 		return false;
 	}
 
+	// Low-level 1541: load the drive DOS ROM. Fall back to HLE if absent.
+	if (!bus.drive_lle.load_rom(base_path + dos1541_path)) {
+		LOG_ERROR("dos1541 ROM not found at %s - falling back to HLE drive", (base_path + dos1541_path).c_str());
+		bus.drive_mode = C64Bus::DRIVE_HLE;
+	} else {
+		bus.drive_lle.set_iec(&bus.iec);
+		bus.drive_lle.reset();
+		bus.drive_mode = C64Bus::DRIVE_LLE;
+		LOG_INFO("1541 DOS ROM loaded - low-level drive active");
+	}
+
 	// Ensure audio buffering matches the current video standard.
 	const int fps = bus.is_pal ? 50 : 60;
 	bus.init_audio(bus.audio_sample_rate, fps);
+
+	
 
 	// --- VIRTUAL DRIVE SETUP ---
 	// Set virtual drive to current directory.
@@ -1414,7 +1579,7 @@ bool C64System::init(const std::string& rom_path) {
 
 	// Set virtual drive to vdrive subdirectory
 	bus.disk.set_virtual_directory(vdrive_path);
-
+	
 	bus.reset();
 	return true;
 }
@@ -1434,8 +1599,26 @@ void C64System::reset() {
 	bus.reset();
 }
 
+void C64System::hard_reset() {
+	bus.drive_lle.reset();   // power-cycle the 1541 (the mounted disk image is kept)
+	bus.reset();             // then reset the C64
+}
+
 void C64System::run_frame() {
 	bus.execute_frame();
+}
+
+void C64System::set_cpu_cycle_accurate(bool on) {
+	bus.cpu_cycle_accurate = on;
+	if (on) cpu->set_cycle_callback(&C64Bus::cpu_cycle_thunk, &bus);
+	else    cpu->set_cycle_callback(nullptr, nullptr);
+	// The drive CPU must follow the same mode: pure-timed fastloaders need the
+	// drive-side $1800 bit-bang to land on its exact cycle too, not at the
+	// instruction boundaries of the amortized model.
+	bus.drive_lle.set_cycle_accurate(on);
+	bus.cpu_debt = 0;            // don't carry CPU debt / drive phase across a switch
+	bus.drive_clock_accum = 0;
+	bus.frame_done = false;
 }
 
 void C64System::key_down(C64Keyboard::KeyCode key) {
@@ -1501,6 +1684,10 @@ void C64System::eject_cartridge() {
 }
 
 bool C64System::mount_d64(const std::string& path) {
+	if (bus.drive_mode == C64Bus::DRIVE_LLE) {
+		// Active drive is the low-level 1541: route the image into its GCR head model.
+		return bus.drive_lle.mount_d64(path);
+	}
 	return bus.disk.mount_d64(path);
 }
 
