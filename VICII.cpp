@@ -286,11 +286,6 @@ bool VIC_II::execute_cycle()
 	}
 
 	// -------------------------------------------------------------------------
-	// Border Logic
-	// -------------------------------------------------------------------------
-	check_border_horizontal();
-
-	// -------------------------------------------------------------------------
 	// BA Signal Logic (Stuns CPU on Bad Lines)
 	// -------------------------------------------------------------------------
 	ba_low = false;
@@ -319,9 +314,10 @@ bool VIC_II::execute_cycle()
 			if (!sprites[s].dma) continue;
 			if (sprites[s].expand_ff) {
 				sprites[s].mc_base = sprites[s].mc;
+				// Only DMA ends here; the display stays on until rule 4
+				// (cycle 58) so the 21st sprite line is still shown.
 				if ((sprites[s].mc_base & 0x3F) == 63) {
 					sprites[s].dma = false;
-					sprites[s].display = false;
 				}
 			}
 		}
@@ -333,6 +329,8 @@ bool VIC_II::execute_cycle()
 	if (raster_x == 54 || raster_x == 55)
 	{
 		uint8_t ry = (uint8_t)(raster_y & 0xFF);
+		// Rule 2: MxE is only consulted here, when DMA starts. Clearing it
+		// later does not stop a running sprite (rules 4/7 finish it).
 		for (int s = 0; s < 8; ++s) {
 			if (!sprites[s].enable) continue;
 			if (!sprites[s].dma && (sprites[s].y == ry)) {
@@ -342,7 +340,6 @@ bool VIC_II::execute_cycle()
 				sprites[s].pattern_data = 0;
 				sprites[s].shift_register = 0;
 				sprites[s].expand_ff = true;
-				sprites[s].display = true;
 			}
 		}
 		if (raster_x == 55) {
@@ -354,6 +351,20 @@ bool VIC_II::execute_cycle()
 					sprites[s].expand_ff = true;
 				}
 			}
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// Sprite Rule 4 (Cycle 58): display turns on if DMA is on and Y still
+	// matches, and turns off once DMA has ended. (MC<-MCBASE is implicit:
+	// the s-access below addresses from mc_base.)
+	// -------------------------------------------------------------------------
+	if (raster_x == 57)
+	{
+		uint8_t ry = (uint8_t)(raster_y & 0xFF);
+		for (int s = 0; s < 8; ++s) {
+			if (sprites[s].dma && sprites[s].y == ry) sprites[s].display = true;
+			else if (!sprites[s].dma)                 sprites[s].display = false;
 		}
 	}
 
@@ -422,10 +433,12 @@ bool VIC_II::execute_cycle()
 	// -------------------------------------------------------------------------
 	raster_x++;
 	if (raster_x >= cycles_per_line) {
+		// Border rules 2/3 are evaluated in the last cycle of the line,
+		// against the line that is ending.
+		check_border_vertical();
+
 		raster_x = 0;
 		raster_y++;
-
-		check_border_vertical();
 
 		if (raster_y >= lines_per_frame) {
 			// ---------------------------------------------------------------------
@@ -599,15 +612,8 @@ void VIC_II::sync_sprites_from_regs()
 		if (!sprites[i].y_expand) {
 			sprites[i].expand_ff = true;
 		}
-
-		// If disabled, force off.
-		if (!sprites[i].enable) {
-			sprites[i].dma = false;
-			sprites[i].display = false;
-			sprites[i].pattern_data = 0;
-			sprites[i].mc = 0;
-			sprites[i].mc_base = 0;
-		}
+		// Clearing MxE does not stop a sprite in progress (rule 2 only
+		// reads it when DMA starts); the sprite finishes its 21 lines.
 	}
 }
 
@@ -704,18 +710,21 @@ void VIC_II::draw_pixel()
 	}
 
 	const int base_x = (raster_x * 8);
-	const int raw_y = raster_y;
 
-	// Apply Vertical Output Offset for centering
-	const int y = raw_y - y_output_offset_pixels;
+	// Apply Vertical Output Offset for centering. Lines outside the frame
+	// buffer are not drawn, but the border flip-flops must still be clocked.
+	const int y = raster_y - y_output_offset_pixels;
+	const bool y_visible = (y >= 0 && y < C64_SCREEN_HEIGHT);
 
-	// Clip Y to the defined screen height
-	if (y < 0 || y >= C64_SCREEN_HEIGHT) {
-		// Keep history updated even if clipped
-		last_g_data = (!idle_state) ? g_data : 0;
-		last_c_data = c_data;
-		return;
-	}
+	// Border unit comparison values (Bauer 3.9), in VIC X/Y coordinates.
+	// Sprite/VIC X = pixel - 104 in this renderer (X $18 = pixel 128).
+	const bool csel = (regs[CR2] & 0x08) != 0;
+	const bool rsel = (regs[CR1] & 0x08) != 0;
+	const bool den  = (regs[CR1] & 0x10) != 0;
+	const int left_x  = csel ? 24 : 31;
+	const int right_x = csel ? 344 : 335;
+	const int top_y   = rsel ? 51 : 55;
+	const int bot_y   = rsel ? 251 : 247;
 
 	const bool mcm_global = (regs[CR2] & 0x10) != 0;
 	const int x_scroll = regs[CR2] & 7;
@@ -724,20 +733,28 @@ void VIC_II::draw_pixel()
 	{
 		// VIC-space X (Internal coordinate)
 		const int vic_x = base_x + p;
+		const int beam_x = vic_x - 104;
+
+		// Border rules 1, 4, 5, 6: exact comparisons, so CSEL/RSEL switching
+		// can make a comparison never match (hyperscreen), and the vertical
+		// flip-flop can only be reset while DEN is set.
+		if (beam_x == right_x) main_border_ff = true;
+		if (beam_x == left_x) {
+			if (raster_y == bot_y)        vertical_border_ff = true;
+			if (raster_y == top_y && den) vertical_border_ff = false;
+			if (!vertical_border_ff)      main_border_ff = false;
+		}
 
 		// Output-space X (Screen coordinate)
-		// FIXED: 'x' is now static relative to the beam. 
 		const int x = vic_x - x_output_offset_pixels;
 
-		// Clip X to the defined screen width
-		if (x < 0 || x >= C64_SCREEN_WIDTH)
+		// Clip to the frame buffer
+		if (!y_visible || x < 0 || x >= C64_SCREEN_WIDTH)
 			continue;
 
 		uint32_t final_color = C64_PALETTE[regs[EC] & 0x0F];
 
-		const bool is_border = main_border_ff || vertical_border_ff;
-
-		if (!is_border)
+		if (!main_border_ff)
 		{
 			// -----------------------------------------------------------------
 			// 1) Background graphics (text/bitmap)
@@ -762,6 +779,14 @@ void VIC_II::draw_pixel()
 			else {
 				data_byte = (!idle_state) ? g_data : 0;
 				color_word = c_data;
+			}
+
+			// While the vertical border flip-flop is set the graphics
+			// sequencer outputs only the background color (Bauer 3.9);
+			// sprites remain visible on top of it.
+			if (vertical_border_ff) {
+				data_byte = 0;
+				color_word = 0;
 			}
 
 			if (!mcm_global)
@@ -811,7 +836,7 @@ void VIC_II::draw_pixel()
 
 			for (int s = 0; s < 8; ++s)
 			{
-				if (!sprites[s].enable || !sprites[s].display) continue;
+				if (!sprites[s].display) continue;
 
 				// Sprite X alignment correction
 				const int spr_x = (int)sprites[s].x + 104;
@@ -893,44 +918,17 @@ void VIC_II::draw_pixel()
 // Border Logic
 // -----------------------------------------------------------------------------
 
-void VIC_II::check_border_horizontal()
-{
-	// CSEL (CR2 bit 3): 0 = 38 columns, 1 = 40 columns
-	const bool csel = (regs[CR2] & 0x08) != 0;
-
-	// Bauer/chips-style PAL tick positions:
-	// 40 columns: open at tick 16, close at tick 56
-	// 38 columns: open at tick 17, close at tick 55
-	const int left_tick = csel ? 16 : 17;
-	const int right_tick = csel ? 56 : 55;
-
-	if (raster_x == left_tick)
-	{
-		// Only open the main border if vertical border is not active.
-		if (!vertical_border_ff)
-			main_border_ff = false;
-	}
-
-	if (raster_x == right_tick)
-	{
-		// Close border
-		main_border_ff = true;
-	}
-}
-
+// Bauer 3.9 rules 2 and 3: evaluated in the last cycle of every line. The
+// horizontal rules (1, 4, 5, 6) live in draw_pixel(), at pixel resolution.
 void VIC_II::check_border_vertical() {
-	bool rsel = regs[CR1] & 0x08; // 0=24row, 1=25row
-	int top_cmp = rsel ? 51 : 55;
-	int bot_cmp = rsel ? 251 : 247;
+	const bool rsel = (regs[CR1] & 0x08) != 0; // 0=24 rows, 1=25 rows
+	const bool den  = (regs[CR1] & 0x10) != 0;
+	const int top_cmp = rsel ? 51 : 55;
+	const int bot_cmp = rsel ? 251 : 247;
 
-	//int top_cmp = rsel ? 40 : 44;
-	//int bot_cmp = rsel ? 239 : 235;
-
-	if (raster_y == top_cmp) vertical_border_ff = false;
-
-	// CHANGED: Use >= to strictly enforce border closure at the bottom
-	if (raster_y >= bot_cmp) vertical_border_ff = true;
-
-	// If Vertical border is active, main border is active
-	if (vertical_border_ff) main_border_ff = true;
+	// Exact matches only: a RSEL change that skips the compare line leaves
+	// the flip-flop as it is (that is the open-border trick). With DEN
+	// clear the flip-flop is never reset, so the whole screen shows border.
+	if (raster_y == bot_cmp)        vertical_border_ff = true;
+	if (raster_y == top_cmp && den) vertical_border_ff = false;
 }

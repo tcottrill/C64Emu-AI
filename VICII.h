@@ -171,8 +171,7 @@ private:
     // Mode Decoding Helpers
     uint32_t get_pixel_color(uint8_t pix, uint16_t c_val, uint8_t bg_src);
 
-    // Hardware Border Logic
-    void check_border_horizontal();
+    // Hardware Border Logic (rules 2/3; rules 1/4/5/6 are in draw_pixel)
     void check_border_vertical();
 };
 
