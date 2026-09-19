@@ -310,6 +310,12 @@ void C64Bus::sync_iec_to_cia2() {
 	if (iec.clk_low())  in &= ~0x40;           // PA6 CLK in -> 0 when low
 	if (iec.data_low()) in &= ~0x80;           // PA7 DATA in -> 0 when low
 	cia2.set_port_a_input(in);
+
+	// Called once per C64 cycle: time since the last serial-line edge, for
+	// drive_active(). Saturates instead of wrapping.
+	const uint8_t st = (uint8_t)((iec.atn_low() ? 1 : 0) | (iec.clk_low() ? 2 : 0) | (iec.data_low() ? 4 : 0));
+	if (st != iec_last_state) { iec_last_state = st; iec_quiet_cycles = 0; }
+	else if (iec_quiet_cycles < 0x7FFFFFFF) iec_quiet_cycles++;
 }
 
 void C64Bus::update_cpu_irq() {
