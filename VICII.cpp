@@ -132,6 +132,7 @@ void VIC_II::reset() {
 	ba_low = false;
 	prefetch_cycles = 3 + 1;
 	last_bus_phi2 = 0xFF;
+	clear_collisions = 0;
 
 	// Scanline 0 is in the VBLANK/Border area, so the frame must start with border enabled.
 	main_border_ff = true;
@@ -157,11 +158,16 @@ uint8_t VIC_II::read(uint8_t reg) {
 
 	if (reg == RASTER)   value = raster_y & 0xFF;
 	else if (reg == CR1) value = (regs[CR1] & 0x7F) | ((raster_y & 0x100) >> 1);
-	// Collision clear on read
-	else if (reg == SSCOL) { value = regs[SSCOL]; regs[SSCOL] = 0; }
-	else if (reg == SDCOL) { value = regs[SDCOL]; regs[SDCOL] = 0; }
+	// Collision registers clear on read, but only after this cycle's pixels
+	// (VICE clear_collisions): a collision drawn in the read cycle is lost.
+	else if (reg == SSCOL || reg == SDCOL) { value = regs[reg]; clear_collisions = reg; }
 	else if (reg >= 0x2F)  value = 0xFF;
-	else                   value = regs[reg];
+	// Unconnected bits read as 1
+	else if (reg == CR2)    value = regs[reg] | 0xC0;
+	else if (reg == MEMPTR) value = regs[reg] | 0x01;
+	else if (reg == IMR)    value = regs[reg] | 0xF0;
+	else if (reg >= EC)     value = regs[reg] | 0xF0;
+	else                    value = regs[reg];
 
 	last_bus_phi2 = value;
 	return value;
@@ -218,7 +224,10 @@ void VIC_II::write(uint8_t reg, uint8_t data)
 		return;
 	}
 
-	if (reg < 0x30) {
+	// Collision registers are read-only
+	if (reg == SSCOL || reg == SDCOL) return;
+
+	if (reg < 0x2F) {
 		regs[reg] = data;
 
 		// Any sprite-related register write should immediately sync our sprite units.
@@ -327,6 +336,11 @@ bool VIC_II::execute_cycle()
 	fetch_sprites_phi1(ci);
 
 	draw_pixel();
+
+	if (clear_collisions) {
+		regs[clear_collisions] = 0;
+		clear_collisions = 0;
+	}
 
 	// Border rules 2/3 are evaluated in the last cycle of the line.
 	if (cycle == cycles_per_line) check_border_vertical();

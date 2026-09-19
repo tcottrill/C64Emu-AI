@@ -158,7 +158,8 @@ private:
     bool     idle_state;        // True = idle, false = display state
     bool     ba_low;            // Bus Available Low (Stuns CPU)
     int      prefetch_cycles;   // Counts down the 3 cycles between BA low and AEC takeover
-    uint8_t  last_bus_phi2;     // Value a Phi2 VIC access sees while the CPU still owns the bus
+    uint8_t  clear_collisions;  // $1E/$1F was read: clear it after the next cycle's pixels
+    uint8_t  last_bus_phi2;    // Value a Phi2 VIC access sees while the CPU still owns the bus
 
     // Graphics Pipeline Buffers
     uint16_t c_data;            // Character code buffer (12-bit including color RAM)

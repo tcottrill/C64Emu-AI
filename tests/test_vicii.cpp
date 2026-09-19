@@ -210,7 +210,26 @@ static void test_collision_under_border() {
     r.vic->read(VIC_II::SSCOL);
     r.run_to_frame_end();
     CHECK_EQ(r.vic->read(VIC_II::SSCOL), 0x03);
-    CHECK_EQ(r.vic->read(VIC_II::SSCOL), 0x00);   // cleared by the read
+    r.step();
+    CHECK_EQ(r.vic->read(VIC_II::SSCOL), 0x00);   // cleared by the read, one cycle later
+
+    r.vic->write(VIC_II::SSCOL, 0xFF);            // read-only
+    r.vic->write(VIC_II::SDCOL, 0xFF);
+    r.step();
+    CHECK_EQ(r.vic->read(VIC_II::SSCOL), 0x00);
+    CHECK_EQ(r.vic->read(VIC_II::SDCOL), 0x00);
+}
+
+static void test_register_read_masks() {
+    Rig r(true);
+    r.vic->write(VIC_II::CR2, 0x08);     CHECK_EQ(r.vic->read(VIC_II::CR2), 0xC8);
+    r.vic->write(VIC_II::MEMPTR, 0x14);  CHECK_EQ(r.vic->read(VIC_II::MEMPTR), 0x15);
+    r.vic->write(VIC_II::IMR, 0x01);     CHECK_EQ(r.vic->read(VIC_II::IMR), 0xF1);
+    r.vic->write(VIC_II::EC, 0x0E);      CHECK_EQ(r.vic->read(VIC_II::EC), 0xFE);
+    r.vic->write(VIC_II::SP7C, 0x25);    CHECK_EQ(r.vic->read(VIC_II::SP7C), 0xF5);
+    r.vic->write(0x2F, 0x00);            CHECK_EQ(r.vic->read(0x2F), 0xFF);
+    r.vic->write(VIC_II::SP0X, 0x12);    CHECK_EQ(r.vic->read(VIC_II::SP0X), 0x12);
+    CHECK_EQ(r.vic->read(VIC_II::IRR) & 0x70, 0x70);
 }
 
 static void test_sprite_x_wrap() {
@@ -263,6 +282,7 @@ static void test_invalid_mode_black() {
 }
 
 static void run_all() {
+    test_register_read_masks();
     test_collision_under_border();
     test_sprite_x_wrap();
     test_invalid_mode_black();
