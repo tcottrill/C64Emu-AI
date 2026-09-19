@@ -5,8 +5,9 @@
 
 /*
 CPU-visible timing (cycle table, bad lines, BA for matrix and sprite DMA, raster
-IRQ, p/s-accesses) follows VICE's viciisc core. The renderer is still positional
-at 8 pixels per cycle, without VICE's sub-cycle register pipelines.
+IRQ, p/s-accesses) and the draw pipeline (graphics/sprite shift registers, the
+sub-cycle register latencies of the 6569/6567) follow VICE's viciisc core. Not
+modeled: the 1-pixel color register latency and the 8565 grey dots.
 Still open: Mode specific resolutions with different window and framebuffer sizes
 Next Full Release:
 TODO: VICII.h - Mode-specific constants for visible heights (roughly 232 NTSC / 284 PAL)
@@ -137,11 +138,25 @@ void VIC_II::reset() {
 	// Scanline 0 is in the VBLANK/Border area, so the frame must start with border enabled.
 	main_border_ff = true;
 	vertical_border_ff = true;
+	set_vborder = true;
 
 	c_data = 0;
 	g_data = 0;
-	last_g_data = 0;
-	last_c_data = 0;
+
+	draw_ci = CycleInfo{};
+	draw_cycle = 0;
+	gbuf_pipe0 = gbuf_pipe1 = gbuf_reg = 0;
+	c_pipe0 = c_pipe1 = c_reg = 0;
+	gbuf_mc_flop = 0;
+	gbuf_pixel_reg = 0;
+	xscroll_pipe = 0;
+	vmode11_pipe = vmode16_pipe = vmode16_pipe2 = 0;
+	std::memset(sprite_x_pipe, 0, sizeof(sprite_x_pipe));
+	spr_pri_bits = spr_mc_bits = spr_expx_bits = 0;
+	spr_pending = spr_active = spr_halt = 0;
+	std::memset(sbuf_reg, 0, sizeof(sbuf_reg));
+	std::memset(sbuf_pixel_reg, 0, sizeof(sbuf_pixel_reg));
+	sbuf_expx_flops = sbuf_mc_flops = 0;
 
 	irq_raster = false;
 	irq_sprite_sprite = false;
@@ -342,8 +357,6 @@ bool VIC_II::execute_cycle()
 		clear_collisions = 0;
 	}
 
-	// Border rules 2/3 are evaluated in the last cycle of the line.
-	if (cycle == cycles_per_line) check_border_vertical();
 
 	// -------------------------------------------------------------------------
 	// Phi2: line / frame bookkeeping
@@ -381,6 +394,8 @@ bool VIC_II::execute_cycle()
 		allow_bad_lines = false;
 		frame_complete = true;
 	}
+
+	check_border_vertical();
 
 	// Raster IRQ: edge-triggered compare, evaluated every cycle, so writing the
 	// current line to $D012/$D011 fires it in the following cycle.
@@ -645,320 +660,273 @@ void VIC_II::sync_sprites_from_regs()
 // Pixel Generation & Output
 // -----------------------------------------------------------------------------
 
-uint32_t VIC_II::get_pixel_color(uint8_t pix, uint16_t c_val, uint8_t bg_src)
-{
-	// pix:
-	// - Standard modes: 0 or 1
-	// - Multicolor modes: 0..3
-	//
-	// c_val layout:
-	//   low 8  = screen byte (char code in text mode, color nibbles in bitmap modes)
-	//   high 4 = color RAM nibble (0..15)
-
-	const bool mcm = (regs[CR2] & 0x10) != 0; // global multicolor
-	const bool bmm = (regs[CR1] & 0x20) != 0; // bitmap mode
-	const bool ecm = (regs[CR1] & 0x40) != 0; // extended color (text mode)
-
-	// Invalid modes (ECM with BMM and/or MCM) output black; the sequencer
-	// still runs, so priority and collisions keep working (see draw_pixel).
-	if (ecm && (bmm || mcm)) return C64_PALETTE[0];
-
-	const uint8_t screen_byte = (uint8_t)(c_val & 0xFF);
-	const uint8_t color_nib = (uint8_t)((c_val >> 8) & 0x0F);
-
-	uint8_t color_idx = regs[B0C] & 0x0F;
-
-	if (!bmm) {
-		// Text mode
-
-		if (ecm) {
-			// ECM: background chosen by char code bits 6-7
-			if (pix) {
-				color_idx = color_nib;
-			}
-			else {
-				const uint8_t sel = (screen_byte >> 6) & 3;
-				if (sel == 0) color_idx = regs[B0C] & 0x0F;
-				if (sel == 1) color_idx = regs[B1C] & 0x0F;
-				if (sel == 2) color_idx = regs[B2C] & 0x0F;
-				if (sel == 3) color_idx = regs[B3C] & 0x0F;
-			}
-		}
-		else if (mcm && (color_nib & 0x08)) {
-			// Multicolor text (only when color RAM bit 3 is set)
-			// 00 = B0, 01 = B1, 10 = B2, 11 = color_nib[2:0]
-			const uint8_t v = pix & 3;
-			if (v == 0) color_idx = regs[B0C] & 0x0F;
-			if (v == 1) color_idx = regs[B1C] & 0x0F;
-			if (v == 2) color_idx = regs[B2C] & 0x0F;
-			if (v == 3) color_idx = color_nib & 0x07;
-		}
-		else {
-			// Standard text
-			color_idx = pix ? color_nib : (regs[B0C] & 0x0F);
-
-			// If global MCM is set but this char is hires, the priority logic treats "1" as foreground.
-			// Color selection remains hires here.
-		}
-	}
-	else {
-		// Bitmap mode
-		// screen_byte provides two nibbles in hires bitmap, or two colors in multicolor bitmap.
-		const uint8_t hi = (screen_byte >> 4) & 0x0F;
-		const uint8_t lo = (screen_byte >> 0) & 0x0F;
-
-		if (mcm) {
-			// Multicolor bitmap:
-			// 00 = B0, 01 = hi, 10 = lo, 11 = color RAM nibble
-			const uint8_t v = pix & 3;
-			if (v == 0) color_idx = regs[B0C] & 0x0F;
-			if (v == 1) color_idx = hi;
-			if (v == 2) color_idx = lo;
-			if (v == 3) color_idx = color_nib;
-		}
-		else {
-			// Hires bitmap: 0 = lo, 1 = hi
-			color_idx = pix ? hi : lo;
-		}
-	}
-
-	return C64_PALETTE[color_idx & 0x0F];
+// Color sources of the graphics sequencer, indexed by ECM|BMM|MCM|pixel
+// (VICE vicii-draw-cycle.c colors[]).
+namespace {
+	enum : uint8_t { K_NONE, K_VBUF_L, K_VBUF_H, K_CBUF, K_CBUF_MC, K_EXT, K_B0, K_B1, K_B2 };
+	const uint8_t GFX_COLORS[32] = {
+		K_B0, K_B0, K_CBUF, K_CBUF,             // ECM=0 BMM=0 MCM=0
+		K_B0, K_B1, K_B2, K_CBUF_MC,            // ECM=0 BMM=0 MCM=1
+		K_VBUF_L, K_VBUF_L, K_VBUF_H, K_VBUF_H, // ECM=0 BMM=1 MCM=0
+		K_B0, K_VBUF_H, K_VBUF_L, K_CBUF,       // ECM=0 BMM=1 MCM=1
+		K_EXT, K_EXT, K_CBUF, K_CBUF,           // ECM=1 BMM=0 MCM=0
+		K_NONE, K_NONE, K_NONE, K_NONE,         // invalid modes: black
+		K_NONE, K_NONE, K_NONE, K_NONE,
+		K_NONE, K_NONE, K_NONE, K_NONE
+	};
 }
 
+// Renders the 8 pixels of the PREVIOUS cycle (draw_ci/draw_cycle), like VICE's
+// vicii_draw_cycle() with its cycle_flags_pipe: together with the two-stage
+// g/c-data pipe this puts a CPU register write on the same pixel as hardware.
+// Register changes inside the 8 pixels follow the 6569/6567 ("color latency")
+// timing of VICE: mode bits at pixels 4/6/7, sprite priority/X-expand at 6,
+// sprite multicolor at 7, sprite data/enable at 4, sprite X one cycle late.
 void VIC_II::draw_pixel()
 {
-	// Reset X-scroll history at start of line to prevent wrapping artifacts
-	if (cycle == 1) {
-		last_g_data = 0;
-		last_c_data = 0;
-	}
+	const int dc = draw_cycle;
+	const uint16_t dflags = draw_ci.flags;
 
-	// Cycle N covers VIC-space pixels N*8 .. N*8+7 (g-access of cycle 16 -> X $18).
-	const int base_x = (cycle * 8);
+	// X coordinate (sprite coordinate system) of the first pixel. X=0 is in
+	// cycle 14; the cycles before it see the top of the counter range.
+	const int line_px = is_pal ? 504 : 512;
+	int beam_x0 = dc * 8 - 112;
+	int xpos0 = beam_x0;
+	// The 6567R8 holds its X counter for one cycle to fit 65 cycles into 512.
+	if (!is_pal && dc >= 63) xpos0 -= 8;
+	if (xpos0 < 0) xpos0 += line_px;
 
-	// Apply Vertical Output Offset for centering. Lines outside the frame
-	// buffer are not drawn, but the border flip-flops must still be clocked.
 	const int y = raster_y - y_output_offset_pixels;
 	const bool y_visible = (y >= 0 && y < C64_SCREEN_HEIGHT);
 
-	// Border unit comparison values (Bauer 3.9), in VIC X/Y coordinates.
-	// Sprite/VIC X = pixel - 104 in this renderer (X $18 = pixel 128).
+	// Border unit comparison values (Bauer 3.9)
 	const bool csel = (regs[CR2] & 0x08) != 0;
 	const bool rsel = (regs[CR1] & 0x08) != 0;
-	const bool den  = (regs[CR1] & 0x10) != 0;
 	const int left_x  = csel ? 24 : 31;
 	const int right_x = csel ? 344 : 335;
-	const int top_y   = rsel ? 51 : 55;
 	const int bot_y   = rsel ? 251 : 247;
 
-	const bool mcm_global = (regs[CR2] & 0x10) != 0;
-	const bool bmm = (regs[CR1] & 0x20) != 0;
-	const int x_scroll = regs[CR2] & 7;
+	const bool vis_en = (dflags & CF_FETCH_C) != 0;
+	const uint8_t dma_cycle_0 = (dflags & CF_SPR_PTR)  ? (uint8_t)(1 << draw_ci.spr) : 0;
+	const uint8_t dma_cycle_2 = (dflags & CF_SPR_DATA) ? (uint8_t)(1 << draw_ci.spr) : 0;
 
-	// The sprite X counter wraps: $000-$1F7 on the 6569, $000-$1FF on the
-	// 6567R8, which holds its count for 8 pixels around cycle 62 to fit the
-	// 65-cycle line (VICE cycle_tab_ntsc xpos column). X=0 is in cycle 13; the
-	// cycles before it see the top of the range, so a sprite at X >= $1E0
-	// comes in from the left edge.
-	const int line_px = is_pal ? 504 : 512;
-	int xpos_adjust = 0;
-	if (!is_pal) xpos_adjust = (cycle >= 63) ? -8 : (cycle == 62) ? -4 : 0;
-
-	// Sprites are sequenced (and collide) everywhere, including under the
-	// border and outside the frame buffer; only skip them when none is shown.
-	bool any_sprite = false;
-	for (int s = 0; s < 8; ++s) if (sprites[s].display) { any_sprite = true; break; }
+	// Sprites whose X could match in this cycle
+	uint8_t candidates = 0;
+	for (int s = 0; s < 8; ++s)
+		if ((xpos0 & 0x1F8) == (sprite_x_pipe[s] & 0x1F8)) candidates |= (uint8_t)(1 << s);
 
 	for (int p = 0; p < 8; ++p)
 	{
-		// VIC-space X (Internal coordinate)
-		const int vic_x = base_x + p;
-		const int beam_x = vic_x - 104;
+		// ---------------------------------------------------------------------
+		// Sub-cycle register pipeline
+		// ---------------------------------------------------------------------
+		switch (p) {
+		case 2:
+			spr_active &= ~dma_cycle_2;
+			break;
+		case 3:
+			spr_halt |= dma_cycle_0;
+			break;
+		case 4:
+			vmode16_pipe = (regs[CR2] & 0x10) >> 2;
+			vmode11_pipe |= (regs[CR1] & 0x60) >> 2;          // rising edge
+			if (dflags & CF_SPR_DISP) {
+				spr_pending = 0;
+				for (int s = 0; s < 8; ++s) if (sprites[s].display) spr_pending |= (uint8_t)(1 << s);
+			}
+			if (dma_cycle_2) {
+				const SpriteUnit& sp = sprites[draw_ci.spr];
+				sbuf_reg[draw_ci.spr] = sp.dma ? (sp.shift_register & 0xFFFFFF) : 0;
+			}
+			break;
+		case 6:
+			vmode11_pipe &= (regs[CR1] & 0x60) >> 2;          // falling edge
+			spr_pri_bits = regs[SPDP];
+			spr_expx_bits = regs[SPXEX];
+			break;
+		case 7:
+			if (vmode16_pipe && !vmode16_pipe2) gbuf_mc_flop = 0;
+			vmode16_pipe2 = vmode16_pipe;
+			{
+				const uint8_t toggled = regs[SPMC] ^ spr_mc_bits;
+				sbuf_mc_flops &= ~toggled;
+				spr_mc_bits = regs[SPMC];
+			}
+			spr_halt &= ~dma_cycle_2;
+			break;
+		default:
+			break;
+		}
 
-		// Border rules 1, 4, 5, 6: exact comparisons, so CSEL/RSEL switching
-		// can make a comparison never match (hyperscreen), and the vertical
-		// flip-flop can only be reset while DEN is set.
+		// ---------------------------------------------------------------------
+		// 1) Graphics sequencer
+		// ---------------------------------------------------------------------
+		if (p == xscroll_pipe) {
+			c_reg = c_pipe1;
+			gbuf_reg = gbuf_pipe1;
+			gbuf_mc_flop = 1;
+		}
+
+		const uint8_t cbuf = (uint8_t)((c_reg >> 8) & 0x0F);
+		const bool mc_char = (vmode11_pipe & 0x08) || (cbuf & 0x08);
+		if (vmode16_pipe2) {
+			if (mc_char) { if (gbuf_mc_flop) gbuf_pixel_reg = gbuf_reg >> 6; }
+			else         gbuf_pixel_reg = (gbuf_reg & 0x80) ? 3 : 0;
+		}
+		else {
+			// $D023 glitch handling on MCM 0->1 (see VICE draw_graphics)
+			if (mc_char) gbuf_pixel_reg = (gbuf_reg & 0x80) ? 2 : 0;
+			else         gbuf_pixel_reg = (gbuf_reg & 0x80) ? 3 : 0;
+		}
+		const uint8_t px = gbuf_pixel_reg;
+		gbuf_reg <<= 1;
+		gbuf_mc_flop ^= 1;
+
+		const bool gfx_is_fg = (px & 2) != 0;
+		const uint8_t gfx_src = GFX_COLORS[vmode11_pipe | vmode16_pipe | px];
+
+		// ---------------------------------------------------------------------
+		// 2) Sprite sequencers
+		// ---------------------------------------------------------------------
+		int xpos = xpos0 + p;
+		if (xpos >= line_px) xpos -= line_px;
+
+		if (candidates && spr_pending) {
+			for (int s = 0; s < 8; ++s) {
+				const uint8_t m = (uint8_t)(1 << s);
+				if ((candidates & m) && (spr_pending & m) && !(spr_active & m) && !(spr_halt & m)
+					&& xpos == sprite_x_pipe[s]) {
+					sbuf_expx_flops |= m;
+					sbuf_mc_flops |= m;
+					spr_active |= m;
+				}
+			}
+		}
+
+		int top_sprite = -1;
+		if (spr_active) {
+			uint8_t hit = 0;
+			for (int s = 7; s >= 0; --s) {
+				const uint8_t m = (uint8_t)(1 << s);
+				if (!(spr_active & m)) continue;
+
+				if (sbuf_reg[s] || sbuf_pixel_reg[s]) {
+					if (!(spr_halt & m)) {
+						if (sbuf_expx_flops & m) {
+							if (spr_mc_bits & m) {
+								if (sbuf_mc_flops & m) sbuf_pixel_reg[s] = (uint8_t)((sbuf_reg[s] >> 22) & 3);
+								sbuf_mc_flops ^= m;
+							}
+							else {
+								sbuf_pixel_reg[s] = (uint8_t)(((sbuf_reg[s] >> 23) & 1) << 1);
+							}
+							sbuf_reg[s] = (sbuf_reg[s] << 1) & 0xFFFFFF;
+						}
+						if (spr_expx_bits & m) sbuf_expx_flops ^= m;
+						else                   sbuf_expx_flops |= m;
+					}
+					if (sbuf_pixel_reg[s]) { top_sprite = s; hit |= m; }
+				}
+				else {
+					spr_active &= ~m;
+				}
+			}
+
+			// Collisions. The IRQ is raised only when a collision register
+			// goes from zero to non-zero.
+			bool new_irq = false;
+			if (hit && gfx_is_fg) {
+				if (regs[SDCOL] == 0) { irq_sprite_data = true; new_irq = true; }
+				regs[SDCOL] |= hit;
+			}
+			if (hit & (hit - 1)) {
+				if (regs[SSCOL] == 0) { irq_sprite_sprite = true; new_irq = true; }
+				regs[SSCOL] |= hit;
+			}
+			if (new_irq) update_interrupts();
+		}
+
+		// ---------------------------------------------------------------------
+		// 3) Border unit (rules 1, 4, 5, 6: exact comparisons)
+		// ---------------------------------------------------------------------
+		const int beam_x = beam_x0 + p;
 		if (beam_x == right_x) main_border_ff = true;
 		if (beam_x == left_x) {
-			if (raster_y == bot_y)        vertical_border_ff = true;
-			if (raster_y == top_y && den) vertical_border_ff = false;
-			if (!vertical_border_ff)      main_border_ff = false;
+			if (raster_y == bot_y) set_vborder = true;
+			vertical_border_ff = set_vborder;
+			if (!vertical_border_ff) main_border_ff = false;
 		}
 
-		// Output-space X (Screen coordinate)
-		const int x = vic_x - x_output_offset_pixels;
-		const bool visible = y_visible && x >= 0 && x < C64_SCREEN_WIDTH;
+		// ---------------------------------------------------------------------
+		// 4) Output
+		// ---------------------------------------------------------------------
+		const int x = beam_x + 104 - x_output_offset_pixels;
+		if (!y_visible || x < 0 || x >= C64_SCREEN_WIDTH) continue;
 
-		if (!visible && !any_sprite)
-			continue;
-
-		// -----------------------------------------------------------------
-		// 1) Background graphics (text/bitmap)
-		// -----------------------------------------------------------------
-		uint8_t gfx_pix = 0;
-		bool gfx_is_fg = false;
-
-		// SCROLL LOGIC: Data Shifting
-		// effective_p is the bit index adjusted for scroll delay.
-		// If negative, we fetch bits from the PREVIOUS cycle (last_g_data).
-		int effective_p = p - x_scroll;
-
-		uint8_t data_byte = 0;
-		uint16_t color_word = 0;
-
-		if (effective_p < 0) {
-			data_byte = last_g_data;
-			color_word = last_c_data;
-			// Wrap index: -1 becomes 7, -2 becomes 6...
-			effective_p += 8;
+		uint8_t color;
+		if (main_border_ff) {
+			color = regs[EC];
+		}
+		else if (top_sprite >= 0 && !(gfx_is_fg && (spr_pri_bits & (1 << top_sprite)))) {
+			switch (sbuf_pixel_reg[top_sprite]) {
+			case 1:  color = regs[SPMC0]; break;
+			case 2:  color = regs[SP0C + top_sprite]; break;
+			default: color = regs[SPMC1]; break;
+			}
 		}
 		else {
-			data_byte = g_data;
-			color_word = c_data;
-		}
-
-		// While the vertical border flip-flop is set the graphics
-		// sequencer outputs only the background color (Bauer 3.9);
-		// sprites remain visible on top of it.
-		if (vertical_border_ff) {
-			data_byte = 0;
-			color_word = 0;
-		}
-
-		// Multicolor sequencing: MCM with BMM, or MCM with color bit 3 set.
-		// ECM does not change how pixels are sequenced, so the invalid modes
-		// still produce foreground for priority and collisions.
-		const uint8_t color_nib = (uint8_t)((color_word >> 8) & 0x0F);
-		if (mcm_global && (bmm || (color_nib & 0x08))) {
-			// Extract the 2-bit pair corresponding to effective_p.
-			// effective_p: 0,1 -> Pair 3. 2,3 -> Pair 2. etc.
-			int shift = ((7 - effective_p) >> 1) * 2;
-			gfx_pix = (data_byte >> shift) & 3;
-			// Only bit-pairs 10 and 11 are foreground for sprite
-			// priority and collisions; 01 counts as background.
-			gfx_is_fg = (gfx_pix & 2) != 0;
-		}
-		else {
-			// Hires: Simple bit extraction (MSB first)
-			gfx_pix = (data_byte >> (7 - effective_p)) & 1;
-			gfx_is_fg = (gfx_pix != 0);
-			if (mcm_global && gfx_pix == 1) gfx_pix = 2; // Map Hires '1' to FG color logic
-		}
-
-		// -----------------------------------------------------------------
-		// 2) Sprites
-		// -----------------------------------------------------------------
-		// Sprites use absolute coordinates and are NOT affected by x_scroll.
-		uint8_t top_sprite_color = 0;
-		bool have_sprite_pixel = false;
-		bool top_sprite_behind_fg = false;
-
-		if (any_sprite)
-		{
-			uint8_t sprite_hit_mask = 0;
-			bool new_collision_irq = false;
-
-			int xpos = beam_x + xpos_adjust;
-			if (xpos < 0) xpos += line_px;
-
-			for (int s = 0; s < 8; ++s)
-			{
-				if (!sprites[s].display) continue;
-
-				// X values the counter never reaches ($1F8-$1FF on PAL) never match.
-				if ((int)sprites[s].x >= line_px) continue;
-
-				int sx = xpos - (int)sprites[s].x;
-				if (sx < 0) sx += line_px;
-
-				if (sprites[s].x_expand) {
-					if (sx >= 48) continue;
-					sx >>= 1;
-				}
-				else {
-					if (sx >= 24) continue;
-				}
-
-				uint8_t spr_pix = 0;
-				if (!sprites[s].multicolor) {
-					spr_pix = (sprites[s].pattern_data >> (23 - sx)) & 1;
-				}
-				else {
-					int pair = sx >> 1;
-					spr_pix = (sprites[s].pattern_data >> (22 - pair * 2)) & 3;
-				}
-
-				if (spr_pix == 0) continue;
-				sprite_hit_mask |= (1 << s);
-
-				// Collision with foreground graphics. The IRQ is raised only when
-				// the collision register goes from zero to non-zero (once per
-				// read of $D01F), not on every colliding pixel.
-				if (gfx_is_fg) {
-					if (regs[SDCOL] == 0) { irq_sprite_data = true; new_collision_irq = true; }
-					regs[SDCOL] |= (uint8_t)(1 << s);
-				}
-
-				if (!have_sprite_pixel) {
-					have_sprite_pixel = true;
-					top_sprite_behind_fg = sprites[s].priority;
-
-					if (!sprites[s].multicolor) {
-						top_sprite_color = sprites[s].color & 0x0F;
-					}
-					else {
-						if (spr_pix == 1) top_sprite_color = regs[SPMC0] & 0x0F;
-						else if (spr_pix == 2) top_sprite_color = sprites[s].color & 0x0F;
-						else top_sprite_color = regs[SPMC1] & 0x0F;
-					}
-				}
+			switch (gfx_src) {
+			case K_VBUF_L:  color = (uint8_t)(c_reg & 0x0F); break;
+			case K_VBUF_H:  color = (uint8_t)((c_reg >> 4) & 0x0F); break;
+			case K_CBUF:    color = cbuf; break;
+			case K_CBUF_MC: color = cbuf & 0x07; break;
+			case K_EXT:     color = regs[B0C + ((c_reg >> 6) & 3)]; break;
+			case K_B0:      color = regs[B0C]; break;
+			case K_B1:      color = regs[B1C]; break;
+			case K_B2:      color = regs[B2C]; break;
+			default:        color = 0; break;
 			}
-
-			if ((sprite_hit_mask & (sprite_hit_mask - 1)) != 0) {
-				if (regs[SSCOL] == 0) { irq_sprite_sprite = true; new_collision_irq = true; }
-				regs[SSCOL] |= sprite_hit_mask;
-			}
-
-			if (new_collision_irq) update_interrupts();
 		}
-
-		if (!visible)
-			continue;
-
-		// -----------------------------------------------------------------
-		// 3) Final mix: the border is simply laid over everything else.
-		// -----------------------------------------------------------------
-		uint32_t final_color;
-		if (main_border_ff)
-			final_color = C64_PALETTE[regs[EC] & 0x0F];
-		else if (have_sprite_pixel && (!top_sprite_behind_fg || !gfx_is_fg))
-			final_color = C64_PALETTE[top_sprite_color & 0x0F];
-		else
-			final_color = get_pixel_color(gfx_pix, color_word, 0);
-
-		frame_buffer[y * C64_SCREEN_WIDTH + x] = final_color;
+		frame_buffer[y * C64_SCREEN_WIDTH + x] = C64_PALETTE[color & 0x0F];
 	}
 
-	// Update history for next cycle
-	last_g_data = g_data;
-	last_c_data = c_data;
+	// ---------------------------------------------------------------------
+	// End of cycle: advance the pipes
+	// ---------------------------------------------------------------------
+	for (int s = 0; s < 8; ++s) sprite_x_pipe[s] = sprites[s].x;
+
+	c_pipe1 = c_pipe0;
+	gbuf_pipe1 = gbuf_pipe0;
+
+	// Graphics only enter the sequencer in the 40 visible columns and outside
+	// the vertical border; c-data only moves there too (it is 0 in idle state).
+	if (vis_en && !vertical_border_ff) {
+		gbuf_pipe0 = g_data;
+		c_pipe0 = c_data;
+		xscroll_pipe = regs[CR2] & 0x07;
+	}
+	else {
+		gbuf_pipe0 = 0;
+	}
+
+	draw_ci = cycle_table[cycle];
+	draw_cycle = cycle;
 }
 
 // -----------------------------------------------------------------------------
 // Border Logic
 // -----------------------------------------------------------------------------
 
-// Bauer 3.9 rules 2 and 3: evaluated in the last cycle of every line. The
-// horizontal rules (1, 4, 5, 6) live in draw_pixel(), at pixel resolution.
+// Vertical border, as VICE does it: the comparisons run every cycle against the
+// current raster line. The top match (with DEN) opens the border at once; the
+// bottom match only arms set_vborder, which takes effect at the next line start
+// or at the left border comparison in draw_pixel(). Exact matches only, so RSEL
+// changes that skip a comparison line leave the flip-flop alone (open border).
 void VIC_II::check_border_vertical() {
 	const bool rsel = (regs[CR1] & 0x08) != 0; // 0=24 rows, 1=25 rows
 	const bool den  = (regs[CR1] & 0x10) != 0;
-	const int top_cmp = rsel ? 51 : 55;
-	const int bot_cmp = rsel ? 251 : 247;
 
-	// Exact matches only: a RSEL change that skips the compare line leaves
-	// the flip-flop as it is (that is the open-border trick). With DEN
-	// clear the flip-flop is never reset, so the whole screen shows border.
-	if (raster_y == bot_cmp)        vertical_border_ff = true;
-	if (raster_y == top_cmp && den) vertical_border_ff = false;
+	if (raster_y == (rsel ? 51 : 55) && den) { vertical_border_ff = false; set_vborder = false; }
+	if (raster_y == (rsel ? 251 : 247))      set_vborder = true;
+	if (cycle == 1)                          vertical_border_ff = set_vborder;
 }

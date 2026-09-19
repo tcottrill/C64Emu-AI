@@ -164,14 +164,36 @@ private:
     // Graphics Pipeline Buffers
     uint16_t c_data;            // Character code buffer (12-bit including color RAM)
     uint8_t  g_data;            // Graphics data buffer (8-bit pixel data)
-    uint8_t  last_g_data;       // Previous cycle's g/c data: XSCROLL delays pixels across the cycle boundary
-    uint16_t last_c_data;
+
+    // Draw pipeline (VICE vicii-draw-cycle.c). The renderer runs one cycle
+    // behind the fetch logic, on the flags of the previous cycle.
+    CycleInfo draw_ci;
+    int       draw_cycle;
+    uint8_t   gbuf_pipe0, gbuf_pipe1;    // g-data on its way to the shift register
+    uint16_t  c_pipe0, c_pipe1;          // matching c-data
+    uint8_t   gbuf_reg;                  // graphics shift register
+    uint16_t  c_reg;                     // c-data belonging to gbuf_reg
+    uint8_t   gbuf_mc_flop;
+    uint8_t   gbuf_pixel_reg;
+    uint8_t   xscroll_pipe;
+    uint8_t   vmode11_pipe;              // ECM/BMM as seen by the sequencer (>>2)
+    uint8_t   vmode16_pipe, vmode16_pipe2; // MCM, two stages
+
+    int       sprite_x_pipe[8];          // sprite X compare values, one cycle late
+    uint8_t   spr_pri_bits, spr_mc_bits, spr_expx_bits;
+    uint8_t   spr_pending;               // display enabled, waiting for X match
+    uint8_t   spr_active;                // shift register running
+    uint8_t   spr_halt;                  // shifter frozen during the sprite's own DMA
+    uint32_t  sbuf_reg[8];               // 24-bit sprite shift registers
+    uint8_t   sbuf_pixel_reg[8];
+    uint8_t   sbuf_expx_flops, sbuf_mc_flops;
     uint16_t line_buffer[64];   // Internal line buffer (12-bit: 8-bit char + 4-bit color), VMLI is 6-bit
 
 
     // Border Unit
     bool main_border_ff;        // Main Border Flip-Flop
     bool vertical_border_ff;    // Vertical Border Flip-Flop
+    bool set_vborder;           // Bottom comparison matched: vertical border closes at the next check
 
     // External Memory Pointers
     uint8_t* ram;
@@ -202,8 +224,6 @@ private:
     void fetch_sprites_phi1(const CycleInfo& ci); // p-access / s-access 1
     void fetch_sprites_phi2(const CycleInfo& ci); // s-access 0 / s-access 2
 
-    // Mode Decoding Helpers
-    uint32_t get_pixel_color(uint8_t pix, uint16_t c_val, uint8_t bg_src);
 
     // Hardware Border Logic (rules 2/3; rules 1/4/5/6 are in draw_pixel)
     void check_border_vertical();

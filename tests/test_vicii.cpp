@@ -262,7 +262,7 @@ static void test_invalid_mode_black() {
     Rig r(true);
     g_ram[0x0400] = 1;                       // first char cell: all pixels set
     std::memset(&g_chr[8], 0xFF, 8);
-    g_col[0] = 1;                            // white
+    g_col[0] = 7;                            // yellow (the sprite is white)
     r.vic->write(VIC_II::B0C, 6);
     sprite_setup(r, 0, 24, 50);              // covers the first cell from line 51
     r.vic->write(VIC_II::SPDP, 0x01);        // behind foreground
@@ -270,7 +270,7 @@ static void test_invalid_mode_black() {
     auto px = [&](int x, int line) { return r.vic->frame_buffer[(line - 20) * C64_SCREEN_WIDTH + (x + 8)]; };
 
     r.run_to_frame_end(); r.run_to_frame_end();
-    CHECK(px(24, 51) == 0xFFFFFFFFu);        // valid mode: white char in front of the sprite
+    CHECK(px(24, 51) == C64_PALETTE[7]);     // valid mode: char in front of the sprite
 
     r.vic->write(VIC_II::CR1, 0x5B);         // ECM + MCM: invalid
     r.vic->write(VIC_II::CR2, 0x18);
@@ -281,7 +281,67 @@ static void test_invalid_mode_black() {
     CHECK_EQ(r.vic->read(VIC_II::SDCOL), 0x01);
 }
 
+static void test_gfx_alignment() {
+    // First char cell all set, yellow on blue: X=24..31 on line 51; XSCROLL moves it.
+    Rig r(true);
+    g_ram[0x0400] = 1;
+    std::memset(&g_chr[8], 0xFF, 8);
+    g_col[0] = 7;
+    r.vic->write(VIC_II::B0C, 6);
+    auto px = [&](int x, int line) { return r.vic->frame_buffer[(line - 20) * C64_SCREEN_WIDTH + (x + 8)]; };
+    r.run_to_frame_end(); r.run_to_frame_end();
+    CHECK(px(24, 51) == C64_PALETTE[7]);
+    CHECK(px(31, 58) == C64_PALETTE[7]);
+    CHECK(px(32, 51) == C64_PALETTE[6]);
+    CHECK(px(24, 59) == C64_PALETTE[6]);
+
+    r.vic->write(VIC_II::CR2, 0x0B);         // XSCROLL=3
+    r.run_to_frame_end(); r.run_to_frame_end();
+    CHECK(px(26, 51) == C64_PALETTE[6]);
+    CHECK(px(27, 51) == C64_PALETTE[7]);
+    CHECK(px(34, 51) == C64_PALETTE[7]);
+    CHECK(px(35, 51) == C64_PALETTE[6]);
+
+    // Last column: cell 39 ends at X=343, border from 344.
+    r.vic->write(VIC_II::CR2, 0x08);
+    r.vic->write(VIC_II::EC, 2);
+    g_ram[0x0400 + 39] = 1;
+    g_col[39] = 7;
+    r.run_to_frame_end(); r.run_to_frame_end();
+    CHECK(px(336, 51) == C64_PALETTE[7]);
+    CHECK(px(343, 51) == C64_PALETTE[7]);
+    CHECK(px(344, 51) == C64_PALETTE[2]);
+    CHECK(px(23, 51) == C64_PALETTE[2]);
+}
+
+static void test_sprite_x_expand_and_mc() {
+    // X-expanded sprite is 48 wide; multicolor pairs use $D025/own/$D026.
+    Rig r(true);
+    sprite_setup(r, 0, 100, 100);
+    r.vic->write(VIC_II::SPXEX, 0x01);
+    r.vic->write(VIC_II::SPENA, 0x01);
+    auto px = [&](int x, int line) { return r.vic->frame_buffer[(line - 20) * C64_SCREEN_WIDTH + (x + 8)]; };
+    r.run_to_frame_end(); r.run_to_frame_end();
+    CHECK(px(100, 110) == C64_PALETTE[1]);
+    CHECK(px(147, 110) == C64_PALETTE[1]);
+    CHECK(px(148, 110) != C64_PALETTE[1]);
+
+    r.vic->write(VIC_II::SPXEX, 0x00);
+    r.vic->write(VIC_II::SPMC, 0x01);
+    r.vic->write(VIC_II::SPMC0, 5);
+    r.vic->write(VIC_II::SPMC1, 4);
+    std::memset(&g_ram[0x2000], 0x6C, 63);   // pairs 01 10 11 00
+    r.run_to_frame_end(); r.run_to_frame_end();
+    CHECK(px(100, 110) == C64_PALETTE[5]);
+    CHECK(px(101, 110) == C64_PALETTE[5]);
+    CHECK(px(102, 110) == C64_PALETTE[1]);
+    CHECK(px(104, 110) == C64_PALETTE[4]);
+    CHECK(px(106, 110) == C64_PALETTE[0]);   // transparent -> background (black)
+}
+
 static void run_all() {
+    test_gfx_alignment();
+    test_sprite_x_expand_and_mc();
     test_register_read_masks();
     test_collision_under_border();
     test_sprite_x_wrap();
