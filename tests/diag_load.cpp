@@ -26,8 +26,9 @@ int main(int argc, char** argv) {
     std::string base = (argc > 1) ? argv[1] : "x64/Release";
     std::string d64  = (argc > 2) ? argv[2]
         : "x64/Release/games/Street Rod (1989)(California Dreams)(Side A)(cr HTL).d64";
-    bool ca = false, pal = false, sa1 = false;
-    for (int i = 3; i < argc; ++i) { std::string a = argv[i]; if (a == "ca") ca = true; if (a == "pal") pal = true; if (a == "sa1") sa1 = true; }
+    bool ca = false, pal = false, sa1 = false, hack = false;
+    for (int i = 3; i < argc; ++i) { std::string a = argv[i]; if (a == "ca") ca = true; if (a == "pal") pal = true; if (a == "sa1") sa1 = true; if (a == "hack") hack = true; }
+    { extern void set_raster_loader_ba_hack(bool b); set_raster_loader_ba_hack(hack); }
     if (d64.size() > 4 && d64.substr(d64.size() - 4) == ".g64") sa1 = true;   // originals auto-run via load address
 
     static C64System sys;

@@ -760,6 +760,14 @@ bool App_Init() {
 	// lock-step real time - authentic 1541 speed (~400 B/s), for watching timed
 	// loader behavior exactly as on hardware. F11 manual warp still available.
 	App_SetWarpOnDisk(get_config_int("Drive", "WarpOnDisk", 1) != 0);
+
+	// Old "Street Rod fix" (no BA stun for $D012-polling fastloaders). Default off.
+	{
+		extern void set_raster_loader_ba_hack(bool b);
+		const bool hack = get_config_int("Drive", "RasterLoaderBaHack", 0) != 0;
+		set_raster_loader_ba_hack(hack);
+		LOG_INFO("Loaded ini: Drive.RasterLoaderBaHack=%d", hack ? 1 : 0);
+	}
 	LOG_INFO("Loaded ini: Drive.WarpOnDisk=%d (auto fast-forward while loading: %s)",
 		App_GetWarpOnDisk() ? 1 : 0, App_GetWarpOnDisk() ? "on" : "off");
 

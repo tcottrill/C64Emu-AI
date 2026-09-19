@@ -653,6 +653,11 @@ bool C64Bus::execute_cycle() {
 #include <cstdio>
 bool g_iec_trace_on = false;
 bool g_disable_ba = false;                 // debug: force bus-available (no VIC bad-line CPU stun)
+// "Street Rod fix": skip the VIC BA stun while a $D012-polling fastloader runs an LLE
+// transfer. Off by default now that BA timing follows VICE; [Drive] RasterLoaderBaHack=1
+// in the ini turns it back on.
+bool g_raster_loader_ba_hack = false;
+void set_raster_loader_ba_hack(bool b) { g_raster_loader_ba_hack = b; }
 void set_disable_ba(bool b) { g_disable_ba = b; }
 namespace {
 	struct IecEdge { uint8_t st; uint16_t c64pc, drvpc; };
@@ -737,7 +742,7 @@ bool C64Bus::world_tick() {
 	// timing and are left untouched. Gameplay (motor off) is never affected.
 	if (g_d012_recent > 0) g_d012_recent--;
 	if (g_disable_ba) return true;
-	if (drive_mode == DRIVE_LLE && drive_lle.motor_on() && g_d012_recent > 0) return true;
+	if (g_raster_loader_ba_hack && drive_mode == DRIVE_LLE && drive_lle.motor_on() && g_d012_recent > 0) return true;
 	return !vic.is_ba_low();     // false -> CPU read stalls this cycle
 }
 
@@ -758,7 +763,7 @@ void C64Bus::execute_frame() {
 			// loaders during an active LLE transfer (motor on). Stun-reliant loaders
 			// (no $D012 poll, e.g. Defender of the Crown) and gameplay (motor off) are
 			// left exactly as before.
-			const bool skip_stun = (drive_mode == DRIVE_LLE && drive_lle.motor_on() && g_d012_recent > 0);
+			const bool skip_stun = (g_raster_loader_ba_hack && drive_mode == DRIVE_LLE && drive_lle.motor_on() && g_d012_recent > 0);
 			if (g_d012_recent > 0) g_d012_recent--;
 
 			// 1541 HLE trap: simulate KERNAL overhead and skip the instruction.
