@@ -27,6 +27,7 @@ if errorlevel 1 (
 )
 
 set "CXXFLAGS=/nologo /std:c++17 /EHsc /I."
+set "RESID=resid16\envelope.cc resid16\extfilt.cc resid16\filter.cc resid16\sid.cc resid16\voice.cc resid16\wave.cc"
 set "FAILED=0"
 
 pushd "%ROOT%"
@@ -39,6 +40,9 @@ call :build_run test_via6522_full "tests\test_via6522_full.cpp via6522.cpp"
 
 REM --- 6502 cycle-accurate hook unit tests -------------------------------------
 call :build_run test_cycle_accuracy "tests\test_cycle_accuracy.cpp cpu_6502.cpp sys_log.cpp"
+
+REM --- VIC-II CPU-visible timing (BA, bad lines, sprite DMA, raster IRQ) vs VICE tables
+call :build_run test_vicii "tests\test_vicii.cpp VICII.cpp"
 
 REM --- Klaus Dormann 6502 functional test (NMOS). Auto-points at the sibling
 REM 6502_Klaus_tests_c6502 checkout; SKIPs gracefully when KLAUS_BIN is unset.
@@ -58,7 +62,7 @@ call :build_run diag_iec "tests\diag_iec.cpp c1541_lle.cpp gcr_disk.cpp via6522.
 REM --- Full-system end-to-end: real C64 KERNAL talks to real 1541 DOS over IEC.
 REM Runs OPEN15,8,15 + read status; expects "73,CBM DOS V2.6 1541,00,00".
 REM Needs the DOS ROM (auto-detected above) and links the whole emulator + user32.
-if defined DOS1541_ROM call :build_run diag_system "tests\diag_system.cpp commodore64.cpp VICII.cpp sid_6581.cpp cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp Joystick.cpp rawinput.cpp" "/link user32.lib"
+if defined DOS1541_ROM call :build_run diag_system "tests\diag_system.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp Joystick.cpp rawinput.cpp" "/link user32.lib"
 
 REM --- GCR 4-to-5 codec round-trip + zero-run invariant ------------------------
 REM Auto-point the codec test at the real test disk if present so it also runs
@@ -70,16 +74,16 @@ REM --- D64 error-info bytes: FDC error codes stamped into the rebuilt GCR -----
 call :build_run test_d64err "tests\test_d64err.cpp gcr_disk.cpp sys_log.cpp"
 
 REM --- Full-system disk read: mount a .d64 and LOAD"$",8; expects a real directory.
-if defined DOS1541_ROM if defined D64_PATH call :build_run diag_dir "tests\diag_dir.cpp commodore64.cpp VICII.cpp sid_6581.cpp cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp Joystick.cpp rawinput.cpp" "/link user32.lib"
+if defined DOS1541_ROM if defined D64_PATH call :build_run diag_dir "tests\diag_dir.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp Joystick.cpp rawinput.cpp" "/link user32.lib"
 
 REM --- Cartridge banking (ROML/ROMH respect LORAM/HIRAM; Ultimax writes) --------
-call :build_run test_cart "tests\test_cart.cpp commodore64.cpp VICII.cpp sid_6581.cpp cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp Joystick.cpp rawinput.cpp" "/link user32.lib"
+call :build_run test_cart "tests\test_cart.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp Joystick.cpp rawinput.cpp" "/link user32.lib"
 
 REM --- Disk swap: after changing disks the head must serve the NEW disk's GCR ----
-if defined DOS1541_ROM if exist "%~dp0..\x64\Release\games\Decathlon (1983)(Activision).d64" call :build_run diag_swap "tests\diag_swap.cpp commodore64.cpp VICII.cpp sid_6581.cpp cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp Joystick.cpp rawinput.cpp" "/link user32.lib"
+if defined DOS1541_ROM if exist "%~dp0..\x64\Release\games\Decathlon (1983)(Activision).d64" call :build_run diag_swap "tests\diag_swap.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp Joystick.cpp rawinput.cpp" "/link user32.lib"
 
 REM --- SAVE round-trip: write a file to a COPY of a .d64 and verify it persists ---
-if defined DOS1541_ROM if defined D64_PATH call :build_run diag_save "tests\diag_save.cpp commodore64.cpp VICII.cpp sid_6581.cpp cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp Joystick.cpp rawinput.cpp" "/link user32.lib"
+if defined DOS1541_ROM if defined D64_PATH call :build_run diag_save "tests\diag_save.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp Joystick.cpp rawinput.cpp" "/link user32.lib"
 
 popd
 

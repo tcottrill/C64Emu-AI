@@ -1,0 +1,206 @@
+// VIC-II CPU-visible timing tests. Expected values are the VICE viciisc cycle
+// tables (cycle_tab_pal / cycle_tab_ntsc) and vicii_cycle() behavior.
+#include "microtest.h"
+#include "../VICII.h"
+#include <cstring>
+#include <set>
+#include <vector>
+
+static uint8_t g_ram[65536];
+static uint8_t g_chr[4096];
+static uint8_t g_col[1024];
+
+struct Rig {
+    VIC_II* vic;
+    bool irq = false;
+    int irq_line = -1, irq_cycle = -1;
+
+    explicit Rig(bool pal) {
+        std::memset(g_ram, 0, sizeof(g_ram));
+        std::memset(g_chr, 0, sizeof(g_chr));
+        std::memset(g_col, 0, sizeof(g_col));
+        vic = new VIC_II();                 // frame buffer is large: keep it off the stack
+        vic->set_memory(g_ram, g_chr, g_col);
+        vic->set_pal(pal);
+        vic->set_output_offsets(96, 20);
+        vic->reset();
+        vic->irq_callback = [this](bool a) {
+            if (a && !irq) { irq_line = vic->get_raster(); irq_cycle = vic->get_cycle(); }
+            irq = a;
+        };
+        vic->write(VIC_II::CR1, 0x1B);      // DEN, RSEL, YSCROLL=3
+        vic->write(VIC_II::CR2, 0x08);
+        vic->write(VIC_II::MEMPTR, 0x14);
+    }
+    ~Rig() { delete vic; }
+
+    bool step() { return vic->execute_cycle(); }
+    int line() const { return vic->get_raster(); }
+    int cyc() const { return vic->get_cycle(); }
+
+    void run_to_frame_end() { while (!step()) {} }
+    // Stop right after the VIC ran the given cycle (i.e. where the CPU access of
+    // that cycle would happen).
+    void run_to(int l, int c) { while (!(line() == l && cyc() == c)) step(); }
+
+    // BA-low cycles of one raster line. Starts collecting at cycle 1 of line l.
+    std::set<int> ba_cycles(int l) {
+        std::set<int> s;
+        run_to(l, 1);
+        while (line() == l) {
+            if (vic->is_ba_low()) s.insert(cyc());
+            step();
+        }
+        return s;
+    }
+};
+
+static std::set<int> range(int a, int b) { std::set<int> s; for (int i = a; i <= b; ++i) s.insert(i); return s; }
+
+static void test_frame_length() {
+    { Rig r(true);  r.run_to_frame_end(); int n = 0; do { n++; } while (!r.step()); CHECK_EQ(n, 312 * 63); }
+    { Rig r(false); r.run_to_frame_end(); int n = 0; do { n++; } while (!r.step()); CHECK_EQ(n, 263 * 65); }
+}
+
+static void test_badline_ba() {
+    Rig r(true);
+    r.run_to_frame_end();
+    CHECK(r.ba_cycles(0x32).empty());
+    CHECK(r.ba_cycles(0x33) == range(12, 54));
+    CHECK(r.ba_cycles(0x34).empty());
+    CHECK(r.ba_cycles(0xF3) == range(12, 54));   // last bad line
+    CHECK(r.ba_cycles(0xFB).empty());            // past $F7: none
+
+    // 25 bad lines per frame
+    r.run_to_frame_end();
+    int bad = 0, last = -1;
+    do { if (r.vic->is_ba_low() && r.line() != last) { bad++; last = r.line(); } } while (!r.step());
+    CHECK_EQ(bad, 25);
+}
+
+static void test_den_off_no_badlines() {
+    Rig r(true);
+    r.vic->write(VIC_II::CR1, 0x0B);
+    r.run_to_frame_end();
+    int ba = 0;
+    do { if (r.vic->is_ba_low()) ba++; } while (!r.step());
+    CHECK_EQ(ba, 0);
+}
+
+static void test_midline_badline() {
+    // Forcing YSCROLL to match in the middle of a line starts a bad line at once.
+    Rig r(true);
+    r.run_to_frame_end();
+    r.run_to(0x34, 30);
+    r.vic->write(VIC_II::CR1, 0x1C);
+    std::set<int> s;
+    r.step();
+    while (r.line() == 0x34) { if (r.vic->is_ba_low()) s.insert(r.cyc()); r.step(); }
+    CHECK(s == range(31, 54));
+}
+
+static void test_sprite_ba_pal() {
+    Rig r(true);
+    r.vic->write(VIC_II::SP0Y, 100);
+    r.vic->write(VIC_II::SP3Y, 152);
+    r.vic->write(VIC_II::SPENA, 0x09);
+    r.run_to_frame_end();
+    CHECK(r.ba_cycles(98).empty());
+    CHECK(r.ba_cycles(100) == range(55, 59));    // sprite 0: p-access in 58
+    CHECK(r.ba_cycles(101) == range(55, 59));
+    CHECK(r.ba_cycles(120) == range(55, 59));    // 21st and last DMA line
+    CHECK(r.ba_cycles(121).empty());
+    CHECK(r.ba_cycles(152) == range(61, 63));    // sprite 3: p-access in cycle 1
+    { std::set<int> e = range(61, 63); e.insert(1); e.insert(2); CHECK(r.ba_cycles(154) == e); }
+    { std::set<int> e; e.insert(1); e.insert(2); CHECK(r.ba_cycles(173) == e); }
+    CHECK(r.ba_cycles(174).empty());
+}
+
+static void test_sprite_ba_ntsc() {
+    Rig r(false);
+    r.vic->write(VIC_II::SP0Y, 100);
+    r.vic->write(VIC_II::SP3Y, 152);
+    r.vic->write(VIC_II::SPENA, 0x09);
+    r.run_to_frame_end();
+    CHECK(r.ba_cycles(101) == range(56, 60));    // sprite 0: p-access in 59
+    { std::set<int> e = range(62, 65); e.insert(1); CHECK(r.ba_cycles(154) == e); }  // sprite 3: p-access in 65
+}
+
+static void test_sprite_display() {
+    // Sprite 0, all bits set, white, X=100 Y=100 -> shown on raster lines 101..121.
+    Rig r(true);
+    g_ram[0x07F8] = 0x80;
+    std::memset(&g_ram[0x2000], 0xFF, 63);
+    r.vic->write(VIC_II::SP0X, 100);
+    r.vic->write(VIC_II::SP0Y, 100);
+    r.vic->write(VIC_II::SP0C, 1);
+    r.vic->write(VIC_II::SPENA, 0x01);
+    r.run_to_frame_end();
+    r.run_to_frame_end();
+    auto px = [&](int x, int line) { return r.vic->frame_buffer[(line - 20) * C64_SCREEN_WIDTH + (x + 8)]; };
+    CHECK(px(100, 100) != 0xFFFFFFFFu);
+    CHECK(px(100, 101) == 0xFFFFFFFFu);
+    CHECK(px(123, 121) == 0xFFFFFFFFu);
+    CHECK(px(124, 121) != 0xFFFFFFFFu);
+    CHECK(px(100, 122) != 0xFFFFFFFFu);
+}
+
+static void test_raster_irq() {
+    Rig r(true);
+    r.vic->write(VIC_II::IMR, 0x01);
+    r.vic->write(VIC_II::RASTER, 100);
+    r.vic->write(VIC_II::IRR, 0x0F);
+    r.run_to_frame_end();
+    r.vic->write(VIC_II::IRR, 0x0F);
+    r.irq_line = -1;
+    r.run_to_frame_end();
+    CHECK_EQ(r.irq_line, 100);
+    CHECK_EQ(r.irq_cycle, 1);
+
+    // Line 0 compares one cycle late.
+    r.vic->write(VIC_II::RASTER, 0);
+    r.vic->write(VIC_II::IRR, 0x0F);
+    r.run_to(10, 5);
+    r.vic->write(VIC_II::IRR, 0x0F);
+    r.irq_line = -1;
+    r.run_to(1, 5);
+    CHECK_EQ(r.irq_line, 0);
+    CHECK_EQ(r.irq_cycle, 2);
+
+    // Writing the current line fires in the next cycle; only once per match.
+    r.vic->write(VIC_II::RASTER, 200);
+    r.vic->write(VIC_II::IRR, 0x0F);
+    r.run_to(50, 30);
+    r.irq_line = -1;
+    r.vic->write(VIC_II::RASTER, 50);
+    r.step();
+    CHECK_EQ(r.irq_line, 50);
+    CHECK_EQ(r.irq_cycle, 31);
+    r.vic->write(VIC_II::IRR, 0x0F);
+    r.step();
+    CHECK(!r.irq);
+}
+
+static void test_d012_read_timing() {
+    // The raster counter must not advance before cycle 1 of the new line.
+    Rig r(true);
+    r.run_to_frame_end();
+    r.run_to(60, 63);
+    CHECK_EQ(r.vic->read(VIC_II::RASTER), 60);
+    r.step();
+    CHECK_EQ(r.cyc(), 1);
+    CHECK_EQ(r.vic->read(VIC_II::RASTER), 61);
+}
+
+static void run_all() {
+    test_frame_length();
+    test_badline_ba();
+    test_den_off_no_badlines();
+    test_midline_badline();
+    test_sprite_ba_pal();
+    test_sprite_ba_ntsc();
+    test_sprite_display();
+    test_raster_irq();
+    test_d012_read_timing();
+}
+TEST_MAIN()

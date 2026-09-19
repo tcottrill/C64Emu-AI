@@ -4,10 +4,10 @@
 #include <cmath>     // if abs/math is used in the implementation
 
 /*
-I'll call this VIC-II code about 90% complete for now.
-There are a few timing issues left to debug, and I want to architect
-real sprite DMA fetches rather than the current simplified model.
-And Mode specific resolutions with different window and framebuffer sizes
+CPU-visible timing (cycle table, bad lines, BA for matrix and sprite DMA, raster
+IRQ, p/s-accesses) follows VICE's viciisc core. The renderer is still positional
+at 8 pixels per cycle, without VICE's sub-cycle register pipelines.
+Still open: Mode specific resolutions with different window and framebuffer sizes
 Next Full Release:
 TODO: VICII.h - Mode-specific constants for visible heights (roughly 232 NTSC / 284 PAL)
 VICII class - Dynamic frame buffer allocation or separate buffers
@@ -97,6 +97,7 @@ void VIC_II::set_pal(bool pal) {
 	is_pal = pal;
 	cycles_per_line = pal ? 63 : 65;
 	lines_per_frame = pal ? 312 : 263;
+	build_cycle_table();
 }
 
 void VIC_II::set_vic_bank(uint16_t bank) {
@@ -112,9 +113,12 @@ void VIC_II::reset() {
 	// NOTE: Do NOT reset x/y_output_offset_pixels here.
 	// They are configured by the Bus/System during init.
 
-	raster_x = 0;
+	cycle = 0;          // first execute_cycle() advances to cycle 1
 	raster_y = 0;
 	raster_irq = 0;
+	raster_irq_triggered = false;
+	start_of_frame = false;
+	for (int s = 0; s < 8; ++s) sprites[s].expand_ff = true;
 
 	// Registers defaults
 	regs[0x19] = 0x70; // IRR
@@ -123,10 +127,11 @@ void VIC_II::reset() {
 	vc = 0; vc_base = 0; rc = 0; vmli = 0;
 	vic_bank_addr = 0x0000;
 	bad_line = false;
-	bad_line_enable = false;
-	display_state = false;
+	allow_bad_lines = false;
 	idle_state = true;
 	ba_low = false;
+	prefetch_cycles = 3 + 1;
+	last_bus_phi2 = 0xFF;
 
 	// Scanline 0 is in the VBLANK/Border area, so the frame must start with border enabled.
 	main_border_ff = true;
@@ -147,20 +152,38 @@ void VIC_II::reset() {
 
 uint8_t VIC_II::read(uint8_t reg) {
 	reg &= 0x3F;
-	if (reg == RASTER) return raster_y & 0xFF;
-	if (reg == CR1) return (regs[CR1] & 0x7F) | ((raster_y & 0x100) >> 1);
+	uint8_t value;
 
+	if (reg == RASTER)   value = raster_y & 0xFF;
+	else if (reg == CR1) value = (regs[CR1] & 0x7F) | ((raster_y & 0x100) >> 1);
 	// Collision clear on read
-	if (reg == SSCOL) { uint8_t t = regs[SSCOL]; regs[SSCOL] = 0; return t; }
-	if (reg == SDCOL) { uint8_t t = regs[SDCOL]; regs[SDCOL] = 0; return t; }
+	else if (reg == SSCOL) { value = regs[SSCOL]; regs[SSCOL] = 0; }
+	else if (reg == SDCOL) { value = regs[SDCOL]; regs[SDCOL] = 0; }
+	else if (reg >= 0x2F)  value = 0xFF;
+	else                   value = regs[reg];
 
-	if (reg >= 0x2F && reg <= 0x3F) return 0xFF;
-	return regs[reg];
+	last_bus_phi2 = value;
+	return value;
 }
 
 void VIC_II::write(uint8_t reg, uint8_t data)
 {
 	reg &= 0x3F;
+	last_bus_phi2 = data;
+
+	if (reg == SPYEX) {
+		// Clearing MxYE while the expansion flip-flop is reset sets it again;
+		// done in cycle 15 this scrambles MC ("sprite crunch").
+		for (int s = 0; s < 8; ++s) {
+			if (!(data & (1 << s)) && !sprites[s].expand_ff) {
+				if (cycle_table[cycle].flags & CF_SPR_CRUNCH) {
+					const uint8_t mc = sprites[s].mc, mcb = sprites[s].mc_base;
+					sprites[s].mc = (0x2A & (mcb & mc)) | (0x15 & (mcb | mc));
+				}
+				sprites[s].expand_ff = true;
+			}
+		}
+	}
 
 	if (reg == RASTER) {
 		// Low 8 bits of raster IRQ compare
@@ -223,251 +246,243 @@ void VIC_II::update_interrupts() {
 }
 
 // -----------------------------------------------------------------------------
+// Cycle Table
+// -----------------------------------------------------------------------------
+
+// Same schedule as VICE viciisc cycle_tab_pal (6569) / cycle_tab_ntsc (6567R8),
+// generated instead of listed: the sprite slots are regular (p-access every
+// second cycle, BA low from 3 cycles before the p-access to the last s-access).
+void VIC_II::build_cycle_table()
+{
+	std::memset(cycle_table, 0, sizeof(cycle_table));
+	const int n = cycles_per_line;
+
+	for (int c = 1; c <= n; ++c) {
+		uint16_t f = 0;
+		if (c >= 16 && c <= 55) f |= CF_FETCH_G;
+		if (c >= 15 && c <= 54) f |= CF_FETCH_C;
+		if (c >= 12 && c <= 54) f |= CF_BA_FETCH;
+		if (c == 14) f |= CF_UPDATE_VC;
+		if (c == 15) f |= CF_SPR_CRUNCH;
+		if (c == 16) f |= CF_UPDATE_MCB;
+		if (c == 56) f |= CF_SPR_EXP;
+		if (c == 58) f |= CF_UPDATE_RC;
+		if (is_pal) {
+			if (c == 55 || c == 56) f |= CF_SPR_DMA;
+			if (c == 58)            f |= CF_SPR_DISP;
+		}
+		else {
+			if (c == 56 || c == 57) f |= CF_SPR_DMA;
+			if (c == 59)            f |= CF_SPR_DISP;
+		}
+		cycle_table[c].flags = f;
+	}
+
+	// Sprite 0 p-access: cycle 58 (PAL) / 59 (NTSC); each further sprite +2, wrapping.
+	const int first_ptr = is_pal ? 58 : 59;
+	for (int s = 0; s < 8; ++s) {
+		const int ptr = ((first_ptr + s * 2 - 1) % n) + 1;
+		const int dat = (ptr % n) + 1;
+		cycle_table[ptr].flags |= CF_SPR_PTR;
+		cycle_table[ptr].spr = (uint8_t)s;
+		cycle_table[dat].flags |= CF_SPR_DATA;
+		cycle_table[dat].spr = (uint8_t)s;
+		for (int k = -3; k <= 1; ++k) {
+			const int c = ((ptr + k - 1 + n) % n) + 1;
+			cycle_table[c].spr_ba_mask |= (uint8_t)(1 << s);
+		}
+	}
+}
+
+// -----------------------------------------------------------------------------
 // Core Cycle Execution
 // -----------------------------------------------------------------------------
 
+// Called once per machine cycle BEFORE the CPU's bus access of that cycle, like
+// VICE vicii_cycle(): registers written by the CPU in cycle N are seen by the
+// VIC logic of cycle N+1, and is_ba_low() afterwards refers to this cycle.
 bool VIC_II::execute_cycle()
 {
 	bool frame_complete = false;
 
-	// -------------------------------------------------------------------------
-	// Start-of-line: Latch registers and update state
-	// -------------------------------------------------------------------------
-	if (raster_x == 0)
-	{
-		// 1. Latch sprite configuration
-		uint8_t ena = regs[SPENA];
-		uint8_t xmsb = regs[MSIGX];
-		uint8_t yexp = regs[SPYEX];
-		uint8_t xexp = regs[SPXEX];
-		uint8_t mcm = regs[SPMC];
-		uint8_t prio = regs[SPDP];
+	// Phi2 sprite fetches of the cycle that is ending (after the CPU ran).
+	fetch_sprites_phi2(cycle_table[cycle]);
 
-		for (int s = 0; s < 8; ++s)
-		{
-			sprites[s].enable = (ena & (1 << s)) != 0;
-			uint16_t sx = regs[SP0X + s * 2];
-			if (xmsb & (1 << s)) sx |= 0x100;
-			sprites[s].x = sx;
-			sprites[s].y = regs[SP0Y + s * 2];
-			sprites[s].y_expand = (yexp & (1 << s)) != 0;
-			sprites[s].x_expand = (xexp & (1 << s)) != 0;
-			sprites[s].multicolor = (mcm & (1 << s)) != 0;
-			sprites[s].priority = (prio & (1 << s)) != 0;
-			sprites[s].color = regs[SP0C + s] & 0x0F;
+	cycle++;
+	if (cycle > cycles_per_line) cycle = 1;
+	const CycleInfo& ci = cycle_table[cycle];
 
-			if (!sprites[s].y_expand) sprites[s].expand_ff = true;
-			if (s <= 2) sprites[s].tile = sprites[s].tile_next;
+	// -------------------------------------------------------------------------
+	// Phi1: g-access / sprite p- and s-access, then render this cycle's pixels
+	// -------------------------------------------------------------------------
+	if (ci.flags & CF_FETCH_G) {
+		if (!idle_state) fetch_graphics();
+		else             fetch_idle_graphics();
+	}
+	else {
+		// No g-access outside cycles 16-55: the sequencer shifts in zeros.
+		g_data = 0;
+	}
+	fetch_sprites_phi1(ci);
+
+	draw_pixel();
+
+	// Border rules 2/3 are evaluated in the last cycle of the line.
+	if (cycle == cycles_per_line) check_border_vertical();
+
+	// -------------------------------------------------------------------------
+	// Phi2: line / frame bookkeeping
+	// -------------------------------------------------------------------------
+	if (cycle == 1) {
+		if (raster_y >= lines_per_frame - 1) start_of_frame = true;
+
+		// Last chance to see DEN in line $30; no bad lines after $F7.
+		if (raster_y == 0x30 && !allow_bad_lines && (regs[CR1] & 0x10)) allow_bad_lines = true;
+		if (raster_y == 0xF7) allow_bad_lines = false;
+		bad_line = false;
+
+		if (!start_of_frame) raster_y++;
+	}
+	else if (cycle == 2 && start_of_frame) {
+		// The raster counter holds its last value for one extra cycle and only
+		// then wraps, so line 0 starts (and its raster IRQ fires) in cycle 2.
+		start_of_frame = false;
+
+		// Fill any unused buffer lines with border color. Needed for NTSC, where
+		// the frame has fewer lines than the buffer height.
+		int last_rendered_y = (lines_per_frame - 1) - y_output_offset_pixels;
+		if (last_rendered_y < C64_SCREEN_HEIGHT - 1) {
+			uint32_t border_color = C64_PALETTE[regs[EC] & 0x0F];
+			for (int fill_y = last_rendered_y + 1; fill_y < C64_SCREEN_HEIGHT; ++fill_y) {
+				for (int fill_x = 0; fill_x < C64_SCREEN_WIDTH; ++fill_x) {
+					frame_buffer[fill_y * C64_SCREEN_WIDTH + fill_x] = border_color;
+				}
+			}
 		}
 
-		// 2. Check Bad Line Condition (occurs at start of line)
-		const bool den = (regs[CR1] & 0x10) != 0;
-		const bool in_badline_window = (raster_y >= 0x30 && raster_y <= 0xF7);
-		const bool yscroll_match = ((raster_y & 7) == (regs[CR1] & 7));
+		raster_y = 0;
+		vc_base = 0;
+		vc = 0;
+		allow_bad_lines = false;
+		frame_complete = true;
+	}
 
-		bad_line = den && in_badline_window && yscroll_match;
+	// Raster IRQ: edge-triggered compare, evaluated every cycle, so writing the
+	// current line to $D012/$D011 fires it in the following cycle.
+	if (raster_y == raster_irq) {
+		if (!raster_irq_triggered) {
+			raster_irq_triggered = true;
+			irq_raster = true;
+			update_interrupts();
+		}
+	}
+	else {
+		raster_irq_triggered = false;
+	}
 
-		// 3. State Transition: Idle -> Display
-		// The transition occurs as soon as there is a Bad Line Condition.
-		if (bad_line) {
-			display_state = true;
+	// -------------------------------------------------------------------------
+	// Sprite logic (Bauer 3.8.1)
+	// -------------------------------------------------------------------------
+	const uint8_t ry = (uint8_t)(raster_y & 0xFF);
+
+	// Rule 7/8: MCBASE <- MC when the expansion flip-flop is set; DMA ends at 63.
+	if (ci.flags & CF_UPDATE_MCB) {
+		for (int s = 0; s < 8; ++s) {
+			if (sprites[s].expand_ff) {
+				sprites[s].mc_base = sprites[s].mc;
+				// Only DMA ends here; the display stays on until the display
+				// check so the 21st sprite line is still shown.
+				if (sprites[s].mc_base == 63) sprites[s].dma = false;
+			}
+		}
+	}
+
+	// Rule 3: MxE is only consulted here, when DMA starts. Clearing it later
+	// does not stop a running sprite.
+	if (ci.flags & CF_SPR_DMA) {
+		for (int s = 0; s < 8; ++s) {
+			if (sprites[s].enable && sprites[s].y == ry && !sprites[s].dma) {
+				sprites[s].dma = true;
+				sprites[s].mc_base = 0;
+				sprites[s].expand_ff = true;
+			}
+		}
+	}
+
+	// Rule 2
+	if (ci.flags & CF_SPR_EXP) {
+		for (int s = 0; s < 8; ++s) {
+			if (sprites[s].dma && sprites[s].y_expand) sprites[s].expand_ff = !sprites[s].expand_ff;
+		}
+	}
+
+	// Rule 4: MC <- MCBASE; display on if DMA is on and Y matches, off once DMA ended.
+	if (ci.flags & CF_SPR_DISP) {
+		for (int s = 0; s < 8; ++s) {
+			sprites[s].mc = sprites[s].mc_base;
+			if (sprites[s].dma) {
+				if (sprites[s].enable && sprites[s].y == ry) sprites[s].display = true;
+			}
+			else {
+				sprites[s].display = false;
+			}
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// Graphics logic
+	// -------------------------------------------------------------------------
+
+	// DEN is sampled throughout line $30 ...
+	if (raster_y == 0x30 && !allow_bad_lines) allow_bad_lines = (regs[CR1] & 0x10) != 0;
+
+	// ... and the bad line condition itself is re-evaluated every cycle, so a
+	// $D011 write can create or cancel one mid-line (FLD, linecrunch, DMA delay).
+	if (allow_bad_lines) {
+		if ((raster_y & 7) == (regs[CR1] & 7)) {
+			bad_line = true;
+			idle_state = false;
+		}
+		else {
+			bad_line = false;
+		}
+	}
+
+	if (ci.flags & CF_UPDATE_VC) {
+		vc = vc_base;
+		vmli = 0;
+		if (bad_line) rc = 0;
+	}
+
+	if (ci.flags & CF_UPDATE_RC) {
+		if (rc == 7) {
+			idle_state = true;
+			vc_base = vc;
+		}
+		if (!idle_state || bad_line) {
+			rc = (rc + 1) & 7;
 			idle_state = false;
 		}
 	}
 
 	// -------------------------------------------------------------------------
-	// Raster IRQ compare
+	// BA
 	// -------------------------------------------------------------------------
-	if (raster_x == 1) {
-		if (raster_y == raster_irq) {
-			irq_raster = true;
-			update_interrupts();
-		}
-	}
+	uint8_t dma_mask = 0;
+	for (int s = 0; s < 8; ++s) if (sprites[s].dma) dma_mask |= (uint8_t)(1 << s);
 
-	// -------------------------------------------------------------------------
-	// BA Signal Logic (Stuns CPU on Bad Lines)
-	// -------------------------------------------------------------------------
-	ba_low = false;
-	if (bad_line) {
-		if (raster_x >= 12 && raster_x <= 54) ba_low = true;
-	}
+	ba_low = (bad_line && (ci.flags & CF_BA_FETCH)) || (dma_mask & ci.spr_ba_mask);
 
-	// -------------------------------------------------------------------------
-	// Cycle 14: VC reset/update
-	// -------------------------------------------------------------------------
-	if (raster_x == 14) {
-		vc = vc_base;
-		vmli = 0;
-		if (bad_line) {
-			rc = 0;
-			idle_state = false; // Ensure sequencer is active
-		}
-	}
+	// The VIC only takes the bus (AEC) 3 cycles after BA went low. +1 because
+	// the counter is already decremented in the first BA cycle.
+	if (ba_low) { if (prefetch_cycles) prefetch_cycles--; }
+	else        prefetch_cycles = 3 + 1;
 
-	// -------------------------------------------------------------------------
-	// Sprite Rule 7 (Cycle 16)
-	// -------------------------------------------------------------------------
-	if (raster_x == 15)
-	{
-		for (int s = 0; s < 8; ++s) {
-			if (!sprites[s].dma) continue;
-			if (sprites[s].expand_ff) {
-				sprites[s].mc_base = sprites[s].mc;
-				// Only DMA ends here; the display stays on until rule 4
-				// (cycle 58) so the 21st sprite line is still shown.
-				if ((sprites[s].mc_base & 0x3F) == 63) {
-					sprites[s].dma = false;
-				}
-			}
-		}
-	}
+	// Phi2: c-access
+	if (bad_line && (ci.flags & CF_FETCH_C)) fetch_matrix();
 
-	// -------------------------------------------------------------------------
-	// Sprite Rules 2 & 3 (Cycle 55/56)
-	// -------------------------------------------------------------------------
-	if (raster_x == 54 || raster_x == 55)
-	{
-		uint8_t ry = (uint8_t)(raster_y & 0xFF);
-		// Rule 2: MxE is only consulted here, when DMA starts. Clearing it
-		// later does not stop a running sprite (rules 4/7 finish it).
-		for (int s = 0; s < 8; ++s) {
-			if (!sprites[s].enable) continue;
-			if (!sprites[s].dma && (sprites[s].y == ry)) {
-				sprites[s].dma = true;
-				sprites[s].mc_base = 0;
-				sprites[s].mc = 0;
-				sprites[s].pattern_data = 0;
-				sprites[s].shift_register = 0;
-				sprites[s].expand_ff = true;
-			}
-		}
-		if (raster_x == 55) {
-			for (int s = 0; s < 8; ++s) {
-				if (sprites[s].dma && sprites[s].y_expand) {
-					sprites[s].expand_ff = !sprites[s].expand_ff;
-				}
-				if (!sprites[s].y_expand) {
-					sprites[s].expand_ff = true;
-				}
-			}
-		}
-	}
+	last_bus_phi2 = 0xFF;
 
-	// -------------------------------------------------------------------------
-	// Sprite Rule 4 (Cycle 58): display turns on if DMA is on and Y still
-	// matches, and turns off once DMA has ended. (MC<-MCBASE is implicit:
-	// the s-access below addresses from mc_base.)
-	// -------------------------------------------------------------------------
-	if (raster_x == 57)
-	{
-		uint8_t ry = (uint8_t)(raster_y & 0xFF);
-		for (int s = 0; s < 8; ++s) {
-			if (sprites[s].dma && sprites[s].y == ry) sprites[s].display = true;
-			else if (!sprites[s].dma)                 sprites[s].display = false;
-		}
-	}
-
-	// -------------------------------------------------------------------------
-	// Graphics Fetch (Cycles 16-55)
-	// -------------------------------------------------------------------------
-	if (raster_x >= 16 && raster_x <= 55)
-	{
-		// Only fetch/increment if in display state. 
-		// This prevents VC from incrementing incorrectly during the border/idle lines.
-		if (display_state) {
-			fetch_matrix();
-			fetch_graphics();
-		}
-		else {
-			// In a cycle-exact emulation we might fetch garbage here, 
-			// but for rendering purposes doing nothing is sufficient 
-			// as draw_pixel handles the idle state logic.
-		}
-	}
-
-	// -------------------------------------------------------------------------
-	// Sprite Fetch Schedule
-	// -------------------------------------------------------------------------
-	if (raster_x == 0) { fetch_sprite(0, 1); }
-	if (raster_x == 1) { fetch_sprite(1, 1); }
-	if (raster_x == 2) { fetch_sprite(2, 1); fetch_sprite(3, 0); }
-	if (raster_x == 3) { fetch_sprite(3, 1); }
-	if (raster_x == 4) { fetch_sprite(4, 0); }
-	if (raster_x == 5) { fetch_sprite(4, 1); }
-	if (raster_x == 6) { fetch_sprite(5, 0); }
-	if (raster_x == 7) { fetch_sprite(5, 1); }
-	if (raster_x == 8) { fetch_sprite(6, 0); }
-	if (raster_x == 9) { fetch_sprite(6, 1); }
-	if (raster_x == 10) { fetch_sprite(7, 0); }
-	if (raster_x == 11) { fetch_sprite(7, 1); }
-
-	if (raster_x == 59) { fetch_sprite(0, 0); }
-	if (raster_x == 60) { fetch_sprite(1, 0); }
-	if (raster_x == 61) { fetch_sprite(2, 0); }
-
-	// -------------------------------------------------------------------------
-	// Render Pixel
-	// -------------------------------------------------------------------------
-	draw_pixel();
-
-	// -------------------------------------------------------------------------
-	// Cycle 58: End of Line State Update
-	// -------------------------------------------------------------------------
-	if (raster_x == 58) {
-		if (display_state) {
-			if (rc == 7) {
-				vc_base = vc;
-				// Transition to Idle if this wasn't a Bad Line
-				if (!bad_line) {
-					display_state = false;
-					idle_state = true;
-				}
-			}
-			rc = (rc + 1) & 7;
-		}
-	}
-
-	// -------------------------------------------------------------------------
-	// End of Line
-	// -------------------------------------------------------------------------
-	raster_x++;
-	if (raster_x >= cycles_per_line) {
-		// Border rules 2/3 are evaluated in the last cycle of the line,
-		// against the line that is ending.
-		check_border_vertical();
-
-		raster_x = 0;
-		raster_y++;
-
-		if (raster_y >= lines_per_frame) {
-			// ---------------------------------------------------------------------
-			// Fill any unused buffer lines with border color
-			// This is needed for NTSC where the frame has fewer lines than the 
-			// buffer height. Without this, unused lines remain black.
-			// ---------------------------------------------------------------------
-			int last_rendered_y = (lines_per_frame - 1) - y_output_offset_pixels;
-			if (last_rendered_y < C64_SCREEN_HEIGHT - 1) {
-				uint32_t border_color = C64_PALETTE[regs[EC] & 0x0F];
-				for (int fill_y = last_rendered_y + 1; fill_y < C64_SCREEN_HEIGHT; ++fill_y) {
-					for (int fill_x = 0; fill_x < C64_SCREEN_WIDTH; ++fill_x) {
-						frame_buffer[fill_y * C64_SCREEN_WIDTH + fill_x] = border_color;
-					}
-				}
-			}
-
-			raster_y = 0;
-			vc_base = 0;
-			rc = 0;
-			vmli = 0;
-			idle_state = true;
-			frame_complete = true;
-
-			// Reset state for new frame
-			bad_line = false;
-			display_state = false;
-		}
-	}
 	return frame_complete;
 }
 
@@ -485,26 +500,29 @@ uint8_t VIC_II::read_byte(uint16_t addr) {
 }
 
 void VIC_II::fetch_matrix() {
-	// C-Access: Fetch Character Pointer / Color
-	// Occurs every cycle in display range, but data is only LATCHED if bad_line is active.
-	// If not bad line, we use buffered data from `line_buffer`.
+	// C-Access: only happens on bad lines, into the 40-entry line buffer that
+	// the g-accesses of the next 8 lines read back.
+	uint8_t char_code, color;
 
-	if (bad_line) {
+	if (prefetch_cycles) {
+		// BA has not been low for 3 cycles yet: the CPU still drives the bus.
+		// The VIC reads $FF, and the color nibble comes from the opcode fetch.
+		char_code = 0xFF;
+		const uint16_t pc = cpu_pc_callback ? cpu_pc_callback() : 0;
+		color = ram[pc] & 0x0F;
+	}
+	else {
 		uint16_t screen_base = ((regs[MEMPTR] & 0xF0) << 6); // x64 -> x1024
-		uint16_t addr = screen_base + vc;
-		uint8_t char_code = read_byte(addr);
-		uint8_t color = color_ram[addr & 0x03FF] & 0x0F;
-
-		// Latch into line buffer
-		line_buffer[vmli] = (uint16_t(color) << 8) | char_code;
+		char_code = read_byte(screen_base + (vc & 0x3FF));
+		color = color_ram[vc & 0x03FF] & 0x0F;
 	}
 
-	// Load internal register from buffer (Bad line or not)
-	c_data = line_buffer[vmli];
+	line_buffer[vmli & 0x3F] = (uint16_t)((uint16_t(color) << 8) | char_code);
 }
 
 void VIC_II::fetch_graphics() {
 	// G-Access: Fetch Bitmap / Font pixels
+	c_data = line_buffer[vmli & 0x3F];
 	uint8_t char_code = c_data & 0xFF;
 	uint16_t addr = 0;
 
@@ -512,77 +530,68 @@ void VIC_II::fetch_graphics() {
 	bool ecm = regs[CR1] & 0x40;
 
 	if (bmm) {
-		// Bitmap Mode
 		uint16_t bitmap_base = ((regs[MEMPTR] & 0x08) << 10);
-		addr = bitmap_base + (vc * 8) + rc;
+		addr = bitmap_base + ((vc & 0x3FF) * 8) + rc;
 	}
 	else {
-		// Text Mode
 		uint16_t char_base = ((regs[MEMPTR] & 0x0E) << 10);
-		if (ecm) {
-			// ECM uses char code bits to select background color, strips them from addr
-			addr = char_base + ((char_code & 0x3F) * 8) + rc;
-		}
-		else {
-			addr = char_base + (char_code * 8) + rc;
-		}
+		addr = char_base + (char_code * 8) + rc;
 	}
+	// ECM forces address lines 9 and 10 low (text and bitmap alike).
+	if (ecm) addr &= 0x39FF;
 
 	g_data = read_byte(addr);
 
 	// Advance pointers
-	vc++;
+	vc = (vc + 1) & 0x3FF;
 	vmli = (vmli + 1) & 0x3F;
 }
 
-void VIC_II::fetch_sprite(int num, int step)
+void VIC_II::fetch_idle_graphics() {
+	// Idle state: g-access at $3FFF ($39FF with ECM), displayed with the
+	// video matrix data forced to 0. VC/VMLI do not advance.
+	g_data = read_byte((regs[CR1] & 0x40) ? 0x39FF : 0x3FFF);
+	c_data = 0;
+}
+
+void VIC_II::fetch_sprites_phi1(const CycleInfo& ci)
 {
-	// step 0: p-access (pointer fetch)
-	// step 1: s-access (3 bytes) using MCBASE semantics
-	//
-	// IMPORTANT:
-	// - mc_base is the persistent "row base" counter (0..63)
-	// - mc is the "next base" value (mc_base + 3) after this line's fetch
-	// - cycle 16 rule (your raster_x==15 block) commits mc_base = mc when expand_ff is set
-	//   which naturally implements Y-expand (only advances every other line)
-
-	if (step == 0)
-	{
+	if (ci.flags & CF_SPR_PTR) {
+		// p-access happens every line, DMA or not.
 		uint16_t screen_base = ((regs[MEMPTR] & 0xF0) << 6);
-		uint16_t ptr_addr = screen_base + 0x3F8 + num;
-		uint8_t mp = read_byte(ptr_addr);
-
-		// Sprites 0-2: pointer fetch is late; latch to tile_next and copy at raster_x==0 next line
-		if (num <= 2) {
-			sprites[num].tile_next = mp;
-		}
-		else {
-			sprites[num].tile = mp;
-		}
-		return;
+		sprites[ci.spr].tile = read_byte(screen_base + 0x3F8 + ci.spr);
 	}
+	else if (ci.flags & CF_SPR_DATA) {
+		SpriteUnit& sp = sprites[ci.spr];
+		if (sp.dma) {
+			uint8_t b = read_byte(uint16_t(sp.tile) * 64u + sp.mc);
+			sp.mc = (sp.mc + 1) & 0x3F;
+			sp.shift_register = (sp.shift_register & 0xFF00FF) | (uint32_t(b) << 8);
+		}
+	}
+}
 
-	// step 1: only fetch sprite data while DMA is active
-	if (!sprites[num].dma)
-		return;
+void VIC_II::fetch_sprites_phi2(const CycleInfo& ci)
+{
+	if (!(ci.flags & (CF_SPR_PTR | CF_SPR_DATA))) return;
 
-	// Use MCBASE as the address base for this raster line.
-	uint8_t base = (uint8_t)(sprites[num].mc_base & 0x3F);
+	SpriteUnit& sp = sprites[ci.spr];
+	if (!sp.dma) return;
 
-	uint16_t addr = uint16_t(sprites[num].tile) * 64u + base;
+	// Without the bus (BA low for less than 3 cycles) the VIC sees whatever the
+	// CPU cycle left there.
+	uint8_t b = last_bus_phi2;
+	if (!prefetch_cycles) b = read_byte(uint16_t(sp.tile) * 64u + sp.mc);
+	sp.mc = (sp.mc + 1) & 0x3F;
 
-	uint8_t b0 = read_byte(addr + 0);
-	uint8_t b1 = read_byte(addr + 1);
-	uint8_t b2 = read_byte(addr + 2);
-
-	uint32_t data = (uint32_t(b0) << 16) | (uint32_t(b1) << 8) | uint32_t(b2);
-
-	sprites[num].pattern_data = data;
-	sprites[num].shift_register = data;
-
-	// Compute "next MC" for rule 7 commit at cycle 16.
-	// (Do NOT write mc_base here - that's what expand_ff gating controls.)
-	sprites[num].mc = (uint8_t)((base + 3) & 0x3F);
+	if (ci.flags & CF_SPR_PTR) {
+		sp.shift_register = (sp.shift_register & 0x00FFFF) | (uint32_t(b) << 16);
+	}
+	else {
+		sp.shift_register = (sp.shift_register & 0xFFFF00) | b;
+		// All 3 bytes are in: this is the line the renderer shows next.
+		sp.pattern_data = sp.shift_register;
+	}
 }
 
 void VIC_II::sync_sprites_from_regs()
@@ -704,12 +713,13 @@ void VIC_II::draw_pixel()
 	static uint16_t last_c_data = 0;
 
 	// Reset history at start of line to prevent wrapping artifacts
-	if (raster_x == 0) {
+	if (cycle == 1) {
 		last_g_data = 0;
 		last_c_data = 0;
 	}
 
-	const int base_x = (raster_x * 8);
+	// Cycle N covers VIC-space pixels N*8 .. N*8+7 (g-access of cycle 16 -> X $18).
+	const int base_x = (cycle * 8);
 
 	// Apply Vertical Output Offset for centering. Lines outside the frame
 	// buffer are not drawn, but the border flip-flops must still be clocked.
@@ -777,7 +787,7 @@ void VIC_II::draw_pixel()
 				effective_p += 8;
 			}
 			else {
-				data_byte = (!idle_state) ? g_data : 0;
+				data_byte = g_data;
 				color_word = c_data;
 			}
 
@@ -910,7 +920,7 @@ void VIC_II::draw_pixel()
 	}
 
 	// Update history for next cycle
-	last_g_data = (!idle_state) ? g_data : 0;
+	last_g_data = g_data;
 	last_c_data = c_data;
 }
 

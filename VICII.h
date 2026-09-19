@@ -46,6 +46,11 @@ public:
     // IRQ Callback to System Bus
     std::function<void(bool)> irq_callback;
 
+    // CPU program counter, for the BA->AEC prefetch window: a c-access in the
+    // first 3 cycles after BA drops reads $FF, with the color nibble taken
+    // from the byte the CPU is addressing (VICE vicii_fetch_matrix).
+    std::function<uint16_t()> cpu_pc_callback;
+
     // Rendering Offsets
     int x_output_offset_pixels = 0;
     int y_output_offset_pixels = 0;
@@ -79,7 +84,7 @@ public:
 
     // Helpers for Debugging
     uint16_t get_raster() const { return raster_y; }
-    uint16_t get_cycle() const { return raster_x; }
+    uint16_t get_cycle() const { return (uint16_t)cycle; }   // 1-based, as in VICE/Bauer
 
 
 private:
@@ -88,7 +93,6 @@ private:
         uint16_t x;             // 9-bit X (includes MSB from $d010 when latched)
         uint8_t  y;             // Y coordinate
         uint8_t  tile;          // Current sprite pointer (MP)
-        uint8_t  tile_next;     // Latched pointer fetched at end-of-line (used for sprites 0-2 timing)
         uint8_t  color;         // Color index
         bool     enable;        // Enabled flag
         bool     y_expand;      // Y expansion enable ($d017)
@@ -97,8 +101,8 @@ private:
         bool     priority;      // Priority (0=front, 1=behind foreground)
 
         // Internal sequencer state (Bauer-style)
-        uint32_t shift_register; // 24-bit shifter (we also mirror into pattern_data)
-        uint32_t pattern_data;   // 24-bit line data (3 bytes)
+        uint32_t shift_register; // 24-bit s-access assembly register (3 bytes over 2 cycles)
+        uint32_t pattern_data;   // 24-bit line data shown by the renderer (loaded after the 3rd byte)
         uint8_t  mc;             // MOB data counter (6-bit)
         uint8_t  mc_base;        // MOB data counter base (6-bit)
         bool     display;        // Display enabled (stays true until DMA ends)
@@ -110,12 +114,37 @@ private:
     uint8_t regs[0x40];
 
     // Timing & Coordinates
-    int raster_x;       // Cycle within line (0-62 PAL, 0-64 NTSC)
+    int cycle;          // Cycle within line, 1-based (1-63 PAL, 1-65 NTSC)
     int raster_y;       // Current Scanline
     int raster_irq;     // IRQ Target Line (9-bit)
+    bool raster_irq_triggered; // Raster compare is edge-triggered (non-match -> match)
+    bool start_of_frame;       // Last line ended; raster_y wraps to 0 in cycle 2
     bool is_pal;
     int cycles_per_line;
     int lines_per_frame;
+
+    // Per-cycle schedule, modeled on VICE viciisc cycle_tab_pal / cycle_tab_ntsc.
+    enum CycleFlags : uint16_t {
+        CF_FETCH_G    = 0x0001,  // Phi1 g-access (16-55)
+        CF_FETCH_C    = 0x0002,  // Phi2 c-access (15-54)
+        CF_BA_FETCH   = 0x0004,  // BA low for bad-line matrix fetches (12-54)
+        CF_UPDATE_VC  = 0x0008,  // 14
+        CF_UPDATE_RC  = 0x0010,  // 58
+        CF_UPDATE_MCB = 0x0020,  // 16
+        CF_SPR_CRUNCH = 0x0040,  // 15
+        CF_SPR_DMA    = 0x0080,  // PAL 55,56 / NTSC 56,57
+        CF_SPR_EXP    = 0x0100,  // 56
+        CF_SPR_DISP   = 0x0200,  // PAL 58 / NTSC 59
+        CF_SPR_PTR    = 0x0400,  // Phi1 p-access + Phi2 s-access 0 for sprite `spr`
+        CF_SPR_DATA   = 0x0800   // Phi1 s-access 1 + Phi2 s-access 2 for sprite `spr`
+    };
+    struct CycleInfo {
+        uint16_t flags;
+        uint8_t  spr;           // Sprite number for CF_SPR_PTR / CF_SPR_DATA
+        uint8_t  spr_ba_mask;   // Sprites whose DMA pulls BA low in this cycle
+    };
+    CycleInfo cycle_table[66];  // Indexed by 1-based cycle
+    void build_cycle_table();
 
     // Internal State Machine Registers (Christian Bauer Notation)
     uint16_t vc;        // Video Counter (10-bit)
@@ -124,17 +153,18 @@ private:
     uint16_t vmli;      // Video Matrix Line Index (0-39)
 
     // Flags
-    bool     bad_line;          // Bad Line Condition active
-    bool     bad_line_enable;   // Bad Line allowed range
-    bool     display_state;     // True = fetching G-data, False = Idle
-    bool     idle_state;        // Idle bus fetch state
+    bool     bad_line;          // Bad Line Condition active (re-evaluated every cycle)
+    bool     allow_bad_lines;   // DEN was seen set during line $30
+    bool     idle_state;        // True = idle, false = display state
     bool     ba_low;            // Bus Available Low (Stuns CPU)
+    int      prefetch_cycles;   // Counts down the 3 cycles between BA low and AEC takeover
+    uint8_t  last_bus_phi2;     // Value a Phi2 VIC access sees while the CPU still owns the bus
 
     // Graphics Pipeline Buffers
     uint16_t c_data;            // Character code buffer (12-bit including color RAM)
     uint8_t  g_data;            // Graphics data buffer (8-bit pixel data)
     uint8_t  gfx_shift;         // Graphics Shift Register (not strictly needed if drawing 8px/cycle, but good for accuracy)
-    uint16_t line_buffer[40];   // Internal line buffer (12-bit: 8-bit char + 4-bit color)
+    uint16_t line_buffer[64];   // Internal line buffer (12-bit: 8-bit char + 4-bit color), VMLI is 6-bit
 
 
     // Border Unit
@@ -166,7 +196,9 @@ private:
     void draw_pixel();          // Renders 8 pixels for the current cycle
     void fetch_matrix();        // C-Access (Video Matrix + Color RAM)
     void fetch_graphics();      // G-Access (Character/Bitmap Data)
-    void fetch_sprite(int num, int step); // P-Access (Pointer) and S-Access (Data)
+    void fetch_idle_graphics(); // G-Access in idle state ($3FFF / $39FF)
+    void fetch_sprites_phi1(const CycleInfo& ci); // p-access / s-access 1
+    void fetch_sprites_phi2(const CycleInfo& ci); // s-access 0 / s-access 2
 
     // Mode Decoding Helpers
     uint32_t get_pixel_color(uint8_t pix, uint16_t c_val, uint8_t bg_src);

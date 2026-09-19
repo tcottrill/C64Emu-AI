@@ -302,6 +302,7 @@ void C64Bus::setup_cia_callbacks() {
 		vic_irq = active;
 		update_cpu_irq();
 		};
+	vic.cpu_pc_callback = [this]() -> uint16_t { return cpu ? cpu->get_pc() : (uint16_t)0; };
 }
 
 void C64Bus::sync_iec_to_cia2() {
@@ -744,8 +745,6 @@ void C64Bus::execute_frame() {
 	if (!cpu_cycle_accurate) {
 		int cycles_done = 0;
 		while (cycles_done < cycles_per_frame) {
-			bool ba = !vic.is_ba_low();
-
 			// Street Rod fix: a raster-synchronized fastloader (it polls $D012 ->
 			// g_d012_recent) times its serial bit-bang assuming its chosen lines are
 			// NOT bad-line-stunned; the LLE drive can't reproduce the stun timing
@@ -753,7 +752,7 @@ void C64Bus::execute_frame() {
 			// loaders during an active LLE transfer (motor on). Stun-reliant loaders
 			// (no $D012 poll, e.g. Defender of the Crown) and gameplay (motor off) are
 			// left exactly as before.
-			if (drive_mode == DRIVE_LLE && drive_lle.motor_on() && g_d012_recent > 0) ba = true;
+			const bool skip_stun = (drive_mode == DRIVE_LLE && drive_lle.motor_on() && g_d012_recent > 0);
 			if (g_d012_recent > 0) g_d012_recent--;
 
 			// 1541 HLE trap: simulate KERNAL overhead and skip the instruction.
@@ -763,6 +762,9 @@ void C64Bus::execute_frame() {
 			}
 
 			execute_cycle();                 // VIC + CIA + SID + audio (no drive)
+
+			// BA as of THIS cycle: the VIC runs first, as in world_tick().
+			const bool ba = skip_stun || !vic.is_ba_low();
 
 			if (cpu && ba) {
 				if (cpu_debt <= 0) cpu_debt = cpu->step6502();
