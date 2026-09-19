@@ -37,6 +37,24 @@
     <ClCompile Include="sid_6581.cpp">
       <Filter>Source Files\Emu</Filter>
     </ClCompile>
+    <ClCompile Include="resid16\envelope.cc">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="resid16\extfilt.cc">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="resid16\filter.cc">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="resid16\sid.cc">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="resid16\voice.cc">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
+    <ClCompile Include="resid16\wave.cc">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
     <ClCompile Include="VICII.cpp">
       <Filter>Source Files\Emu</Filter>
     </ClCompile>

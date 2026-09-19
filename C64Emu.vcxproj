@@ -167,6 +167,12 @@
     <ClCompile Include="mixer.cpp" />
     <ClCompile Include="rawinput.cpp" />
     <ClCompile Include="sid_6581.cpp" />
+    <ClCompile Include="resid16\envelope.cc" />
+    <ClCompile Include="resid16\extfilt.cc" />
+    <ClCompile Include="resid16\filter.cc" />
+    <ClCompile Include="resid16\sid.cc" />
+    <ClCompile Include="resid16\voice.cc" />
+    <ClCompile Include="resid16\wave.cc" />
     <ClCompile Include="sys_log.cpp" />
     <ClCompile Include="via6522.cpp" />
     <ClCompile Include="VICII.cpp" />
