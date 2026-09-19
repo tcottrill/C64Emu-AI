@@ -139,7 +139,8 @@ void VIC_II::reset() {
 
 	c_data = 0;
 	g_data = 0;
-	gfx_shift = 0;
+	last_g_data = 0;
+	last_c_data = 0;
 
 	irq_raster = false;
 	irq_sprite_sprite = false;
@@ -644,6 +645,10 @@ uint32_t VIC_II::get_pixel_color(uint8_t pix, uint16_t c_val, uint8_t bg_src)
 	const bool bmm = (regs[CR1] & 0x20) != 0; // bitmap mode
 	const bool ecm = (regs[CR1] & 0x40) != 0; // extended color (text mode)
 
+	// Invalid modes (ECM with BMM and/or MCM) output black; the sequencer
+	// still runs, so priority and collisions keep working (see draw_pixel).
+	if (ecm && (bmm || mcm)) return C64_PALETTE[0];
+
 	const uint8_t screen_byte = (uint8_t)(c_val & 0xFF);
 	const uint8_t color_nib = (uint8_t)((c_val >> 8) & 0x0F);
 
@@ -708,11 +713,7 @@ uint32_t VIC_II::get_pixel_color(uint8_t pix, uint16_t c_val, uint8_t bg_src)
 
 void VIC_II::draw_pixel()
 {
-	// History buffers to handle X-Scroll crossing character boundaries.
-	static uint8_t last_g_data = 0;
-	static uint16_t last_c_data = 0;
-
-	// Reset history at start of line to prevent wrapping artifacts
+	// Reset X-scroll history at start of line to prevent wrapping artifacts
 	if (cycle == 1) {
 		last_g_data = 0;
 		last_c_data = 0;
@@ -737,7 +738,22 @@ void VIC_II::draw_pixel()
 	const int bot_y   = rsel ? 251 : 247;
 
 	const bool mcm_global = (regs[CR2] & 0x10) != 0;
+	const bool bmm = (regs[CR1] & 0x20) != 0;
 	const int x_scroll = regs[CR2] & 7;
+
+	// The sprite X counter wraps: $000-$1F7 on the 6569, $000-$1FF on the
+	// 6567R8, which holds its count for 8 pixels around cycle 62 to fit the
+	// 65-cycle line (VICE cycle_tab_ntsc xpos column). X=0 is in cycle 13; the
+	// cycles before it see the top of the range, so a sprite at X >= $1E0
+	// comes in from the left edge.
+	const int line_px = is_pal ? 504 : 512;
+	int xpos_adjust = 0;
+	if (!is_pal) xpos_adjust = (cycle >= 63) ? -8 : (cycle == 62) ? -4 : 0;
+
+	// Sprites are sequenced (and collide) everywhere, including under the
+	// border and outside the frame buffer; only skip them when none is shown.
+	bool any_sprite = false;
+	for (int s = 0; s < 8; ++s) if (sprites[s].display) { any_sprite = true; break; }
 
 	for (int p = 0; p < 8; ++p)
 	{
@@ -757,107 +773,96 @@ void VIC_II::draw_pixel()
 
 		// Output-space X (Screen coordinate)
 		const int x = vic_x - x_output_offset_pixels;
+		const bool visible = y_visible && x >= 0 && x < C64_SCREEN_WIDTH;
 
-		// Clip to the frame buffer
-		if (!y_visible || x < 0 || x >= C64_SCREEN_WIDTH)
+		if (!visible && !any_sprite)
 			continue;
 
-		uint32_t final_color = C64_PALETTE[regs[EC] & 0x0F];
+		// -----------------------------------------------------------------
+		// 1) Background graphics (text/bitmap)
+		// -----------------------------------------------------------------
+		uint8_t gfx_pix = 0;
+		bool gfx_is_fg = false;
 
-		if (!main_border_ff)
+		// SCROLL LOGIC: Data Shifting
+		// effective_p is the bit index adjusted for scroll delay.
+		// If negative, we fetch bits from the PREVIOUS cycle (last_g_data).
+		int effective_p = p - x_scroll;
+
+		uint8_t data_byte = 0;
+		uint16_t color_word = 0;
+
+		if (effective_p < 0) {
+			data_byte = last_g_data;
+			color_word = last_c_data;
+			// Wrap index: -1 becomes 7, -2 becomes 6...
+			effective_p += 8;
+		}
+		else {
+			data_byte = g_data;
+			color_word = c_data;
+		}
+
+		// While the vertical border flip-flop is set the graphics
+		// sequencer outputs only the background color (Bauer 3.9);
+		// sprites remain visible on top of it.
+		if (vertical_border_ff) {
+			data_byte = 0;
+			color_word = 0;
+		}
+
+		// Multicolor sequencing: MCM with BMM, or MCM with color bit 3 set.
+		// ECM does not change how pixels are sequenced, so the invalid modes
+		// still produce foreground for priority and collisions.
+		const uint8_t color_nib = (uint8_t)((color_word >> 8) & 0x0F);
+		if (mcm_global && (bmm || (color_nib & 0x08))) {
+			// Extract the 2-bit pair corresponding to effective_p.
+			// effective_p: 0,1 -> Pair 3. 2,3 -> Pair 2. etc.
+			int shift = ((7 - effective_p) >> 1) * 2;
+			gfx_pix = (data_byte >> shift) & 3;
+			// Only bit-pairs 10 and 11 are foreground for sprite
+			// priority and collisions; 01 counts as background.
+			gfx_is_fg = (gfx_pix & 2) != 0;
+		}
+		else {
+			// Hires: Simple bit extraction (MSB first)
+			gfx_pix = (data_byte >> (7 - effective_p)) & 1;
+			gfx_is_fg = (gfx_pix != 0);
+			if (mcm_global && gfx_pix == 1) gfx_pix = 2; // Map Hires '1' to FG color logic
+		}
+
+		// -----------------------------------------------------------------
+		// 2) Sprites
+		// -----------------------------------------------------------------
+		// Sprites use absolute coordinates and are NOT affected by x_scroll.
+		uint8_t top_sprite_color = 0;
+		bool have_sprite_pixel = false;
+		bool top_sprite_behind_fg = false;
+
+		if (any_sprite)
 		{
-			// -----------------------------------------------------------------
-			// 1) Background graphics (text/bitmap)
-			// -----------------------------------------------------------------
-			uint8_t gfx_pix = 0;
-			bool gfx_is_fg = false;
-
-			// SCROLL LOGIC: Data Shifting
-			// effective_p is the bit index adjusted for scroll delay.
-			// If negative, we fetch bits from the PREVIOUS cycle (last_g_data).
-			int effective_p = p - x_scroll;
-
-			uint8_t data_byte = 0;
-			uint16_t color_word = 0;
-
-			if (effective_p < 0) {
-				data_byte = last_g_data;
-				color_word = last_c_data;
-				// Wrap index: -1 becomes 7, -2 becomes 6...
-				effective_p += 8;
-			}
-			else {
-				data_byte = g_data;
-				color_word = c_data;
-			}
-
-			// While the vertical border flip-flop is set the graphics
-			// sequencer outputs only the background color (Bauer 3.9);
-			// sprites remain visible on top of it.
-			if (vertical_border_ff) {
-				data_byte = 0;
-				color_word = 0;
-			}
-
-			if (!mcm_global)
-			{
-				// Hires: Simple bit extraction (MSB first)
-				gfx_pix = (data_byte >> (7 - effective_p)) & 1;
-				gfx_is_fg = (gfx_pix != 0);
-			}
-			else
-			{
-				// Multicolor: 2-bit pixels (Pairs: 76, 54, 32, 10)
-				const bool bmm = (regs[CR1] & 0x20) != 0;
-				const bool ecm = (regs[CR1] & 0x40) != 0;
-				const uint8_t color_nib = (uint8_t)((color_word >> 8) & 0x0F);
-
-				// Check MCM capability for the specific character being drawn
-				bool is_mcm_char = bmm || (!ecm && (color_nib & 0x08));
-
-				if (is_mcm_char) {
-					// Extract the 2-bit pair corresponding to effective_p.
-					// effective_p: 0,1 -> Pair 3. 2,3 -> Pair 2. etc.
-					int shift = ((7 - effective_p) >> 1) * 2;
-					gfx_pix = (data_byte >> shift) & 3;
-					// Only bit-pairs 10 and 11 are foreground for sprite
-					// priority and collisions; 01 counts as background.
-					gfx_is_fg = (gfx_pix & 2) != 0;
-				}
-				else {
-					// Hires char in MCM mode
-					gfx_pix = (data_byte >> (7 - effective_p)) & 1;
-					gfx_is_fg = (gfx_pix != 0);
-					if (gfx_pix == 1) gfx_pix = 2; // Map Hires '1' to FG color logic
-				}
-			}
-
-			const uint32_t gfx_color = get_pixel_color(gfx_pix, color_word, 0);
-
-			// -----------------------------------------------------------------
-			// 2) Sprites
-			// -----------------------------------------------------------------
-			// Sprites use absolute coordinates (vic_x) and are NOT affected by x_scroll directly.
-			uint8_t top_sprite_color = 0;
-			bool have_sprite_pixel = false;
-			bool top_sprite_behind_fg = false;
 			uint8_t sprite_hit_mask = 0;
 			bool new_collision_irq = false;
+
+			int xpos = beam_x + xpos_adjust;
+			if (xpos < 0) xpos += line_px;
 
 			for (int s = 0; s < 8; ++s)
 			{
 				if (!sprites[s].display) continue;
 
-				// Sprite X alignment correction
-				const int spr_x = (int)sprites[s].x + 104;
-				int sx = vic_x - spr_x;
+				// X values the counter never reaches ($1F8-$1FF on PAL) never match.
+				if ((int)sprites[s].x >= line_px) continue;
+
+				int sx = xpos - (int)sprites[s].x;
+				if (sx < 0) sx += line_px;
 
 				if (sprites[s].x_expand) {
-					if (sx < 0 || sx >= 48) continue;
+					if (sx >= 48) continue;
 					sx >>= 1;
 				}
 				else {
-					if (sx < 0 || sx >= 24) continue;
+					if (sx >= 24) continue;
 				}
 
 				uint8_t spr_pix = 0;
@@ -872,9 +877,9 @@ void VIC_II::draw_pixel()
 				if (spr_pix == 0) continue;
 				sprite_hit_mask |= (1 << s);
 
-				// Collision with visible foreground graphics. The IRQ is raised
-				// only when the collision register goes from zero to non-zero
-				// (once per read of $D01F), not on every colliding pixel.
+				// Collision with foreground graphics. The IRQ is raised only when
+				// the collision register goes from zero to non-zero (once per
+				// read of $D01F), not on every colliding pixel.
 				if (gfx_is_fg) {
 					if (regs[SDCOL] == 0) { irq_sprite_data = true; new_collision_irq = true; }
 					regs[SDCOL] |= (uint8_t)(1 << s);
@@ -901,20 +906,21 @@ void VIC_II::draw_pixel()
 			}
 
 			if (new_collision_irq) update_interrupts();
-
-			// -----------------------------------------------------------------
-			// 3) Final mix
-			// -----------------------------------------------------------------
-			if (have_sprite_pixel) {
-				if (!top_sprite_behind_fg || !gfx_is_fg)
-					final_color = C64_PALETTE[top_sprite_color & 0x0F];
-				else
-					final_color = gfx_color;
-			}
-			else {
-				final_color = gfx_color;
-			}
 		}
+
+		if (!visible)
+			continue;
+
+		// -----------------------------------------------------------------
+		// 3) Final mix: the border is simply laid over everything else.
+		// -----------------------------------------------------------------
+		uint32_t final_color;
+		if (main_border_ff)
+			final_color = C64_PALETTE[regs[EC] & 0x0F];
+		else if (have_sprite_pixel && (!top_sprite_behind_fg || !gfx_is_fg))
+			final_color = C64_PALETTE[top_sprite_color & 0x0F];
+		else
+			final_color = get_pixel_color(gfx_pix, color_word, 0);
 
 		frame_buffer[y * C64_SCREEN_WIDTH + x] = final_color;
 	}

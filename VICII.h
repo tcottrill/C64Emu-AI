@@ -163,7 +163,8 @@ private:
     // Graphics Pipeline Buffers
     uint16_t c_data;            // Character code buffer (12-bit including color RAM)
     uint8_t  g_data;            // Graphics data buffer (8-bit pixel data)
-    uint8_t  gfx_shift;         // Graphics Shift Register (not strictly needed if drawing 8px/cycle, but good for accuracy)
+    uint8_t  last_g_data;       // Previous cycle's g/c data: XSCROLL delays pixels across the cycle boundary
+    uint16_t last_c_data;
     uint16_t line_buffer[64];   // Internal line buffer (12-bit: 8-bit char + 4-bit color), VMLI is 6-bit
 
 

@@ -192,7 +192,80 @@ static void test_d012_read_timing() {
     CHECK_EQ(r.vic->read(VIC_II::RASTER), 61);
 }
 
+static void sprite_setup(Rig& r, int n, int x, int y) {
+    g_ram[0x07F8 + n] = 0x80;
+    std::memset(&g_ram[0x2000], 0xFF, 63);
+    r.vic->write(VIC_II::SP0X + n * 2, (uint8_t)(x & 0xFF));
+    r.vic->write(VIC_II::SP0Y + n * 2, (uint8_t)y);
+    r.vic->write(VIC_II::SP0C + n, 1);
+}
+
+static void test_collision_under_border() {
+    // Both sprites sit entirely in the left border: invisible, but they collide.
+    Rig r(true);
+    sprite_setup(r, 0, 0, 100);
+    sprite_setup(r, 1, 4, 100);
+    r.vic->write(VIC_II::SPENA, 0x03);
+    r.run_to_frame_end();
+    r.vic->read(VIC_II::SSCOL);
+    r.run_to_frame_end();
+    CHECK_EQ(r.vic->read(VIC_II::SSCOL), 0x03);
+    CHECK_EQ(r.vic->read(VIC_II::SSCOL), 0x00);   // cleared by the read
+}
+
+static void test_sprite_x_wrap() {
+    // PAL X counter runs $000-$1F7: a sprite at $1F0 continues at X=0.
+    Rig r(true);
+    sprite_setup(r, 0, 0x1F0, 100);
+    sprite_setup(r, 1, 30, 100);
+    r.vic->write(VIC_II::MSIGX, 0x01);
+    r.vic->write(VIC_II::SPENA, 0x03);
+    r.run_to_frame_end();
+    r.vic->read(VIC_II::SSCOL);
+    r.run_to_frame_end();
+    CHECK_EQ(r.vic->read(VIC_II::SSCOL), 0x00);   // $1F0+24 wraps to X<16: no overlap with X=30
+
+    r.vic->write(VIC_II::SP1X, 10);
+    r.run_to_frame_end();
+    r.vic->read(VIC_II::SSCOL);
+    r.run_to_frame_end();
+    CHECK_EQ(r.vic->read(VIC_II::SSCOL), 0x03);
+
+    // $1F8-$1FF is never reached on PAL: the sprite is not displayed at all.
+    r.vic->write(VIC_II::SP0X, 0xFC);
+    r.run_to_frame_end();
+    r.vic->read(VIC_II::SSCOL);
+    r.run_to_frame_end();
+    CHECK_EQ(r.vic->read(VIC_II::SSCOL), 0x00);
+}
+
+static void test_invalid_mode_black() {
+    Rig r(true);
+    g_ram[0x0400] = 1;                       // first char cell: all pixels set
+    std::memset(&g_chr[8], 0xFF, 8);
+    g_col[0] = 1;                            // white
+    r.vic->write(VIC_II::B0C, 6);
+    sprite_setup(r, 0, 24, 50);              // covers the first cell from line 51
+    r.vic->write(VIC_II::SPDP, 0x01);        // behind foreground
+    r.vic->write(VIC_II::SPENA, 0x01);
+    auto px = [&](int x, int line) { return r.vic->frame_buffer[(line - 20) * C64_SCREEN_WIDTH + (x + 8)]; };
+
+    r.run_to_frame_end(); r.run_to_frame_end();
+    CHECK(px(24, 51) == 0xFFFFFFFFu);        // valid mode: white char in front of the sprite
+
+    r.vic->write(VIC_II::CR1, 0x5B);         // ECM + MCM: invalid
+    r.vic->write(VIC_II::CR2, 0x18);
+    r.run_to_frame_end();
+    r.vic->read(VIC_II::SDCOL);
+    r.run_to_frame_end();
+    CHECK(px(24, 51) == 0xFF000000u);        // black, and still foreground over the sprite
+    CHECK_EQ(r.vic->read(VIC_II::SDCOL), 0x01);
+}
+
 static void run_all() {
+    test_collision_under_border();
+    test_sprite_x_wrap();
+    test_invalid_mode_black();
     test_frame_length();
     test_badline_ba();
     test_den_off_no_badlines();
