@@ -41,6 +41,9 @@ call :build_run test_via6522_full "tests\test_via6522_full.cpp via6522.cpp"
 REM --- 6502 cycle-accurate hook unit tests -------------------------------------
 call :build_run test_cycle_accuracy "tests\test_cycle_accuracy.cpp cpu_6502.cpp sys_log.cpp"
 
+REM --- CIA 6526 timer/IFR timing (Lorenz model), regression guard for the Lorenz suite results
+call :build_run test_cia "tests\test_cia.cpp cia_6526.cpp"
+
 REM --- VIC-II CPU-visible timing (BA, bad lines, sprite DMA, raster IRQ) vs VICE tables
 call :build_run test_vicii "tests\test_vicii.cpp VICII.cpp"
 

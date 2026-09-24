@@ -10,6 +10,13 @@
 
 // =============================================================================
 // CIA 6526 Complex Interface Adapter
+//
+// Timers follow Wolfgang Lorenz's "A Software Model of the CIA6526" as used
+// by VICE (core/ciatimer.c): a per-cycle state word with the 2-cycle start,
+// force-load and one-shot delays. The interrupt flag register follows VICE's
+// core/ciacore.c delay pipeline (ifr_delay), default model is the old 6526
+// (IRQ one cycle after the underflow); the 6526A/8521 timing is available
+// with set_new_model(true).
 // =============================================================================
 
 class CIA_6526 {
@@ -40,38 +47,86 @@ public:
     uint8_t read(uint8_t reg);
     void write(uint8_t reg, uint8_t data);
 
-    // Ticking
+    // Ticking: once per system cycle, BEFORE the CPU's bus access of that cycle.
     void execute_cycle();
-    
+
     // TOD Clock - call this at 50Hz (PAL) or 60Hz (NTSC) from video sync
     void tod_tick();
-    
+
     // Set the actual TOD input frequency (true = 50Hz/PAL, false = 60Hz/NTSC)
     void set_tod_input_frequency(bool is_50hz) { tod_input_50hz = is_50hz; }
 
+    // false = MOS 6526 (C64, IRQ one cycle after the condition), true = 6526A/8521 (C64C)
+    void set_new_model(bool on) { new_model = on; }
+
 private:
+    // ---- Timer state word (Lorenz model) ----
+    enum : uint16_t {
+        T_CR_START   = 0x001,   // CR bit 0
+        T_COUNT2     = 0x002,
+        T_STEP       = 0x004,   // one CNT / timer A underflow pulse
+        T_CR_ONESHOT = 0x008,   // CR bit 3
+        T_CR_FLOAD   = 0x010,   // CR bit 4 (strobe)
+        T_PHI2IN     = 0x020,   // counting system clocks (CR bit 5 inverted)
+        T_COUNT3     = 0x040,
+        T_LOAD1      = 0x080,
+        T_ONESHOT0   = 0x100,
+        T_LOAD       = 0x200,
+        T_OUT        = 0x400,   // underflow in this cycle
+        T_COUNT      = 0x800,
+        T_ONESHOT    = 0x1000
+    };
+    static constexpr uint16_t T_CR_MASK = T_CR_START | T_CR_ONESHOT | T_CR_FLOAD | T_PHI2IN;
+
+    struct Timer {
+        uint16_t cnt = 0xFFFF;
+        uint16_t latch = 0xFFFF;
+        uint16_t state = 0;
+        bool toggle = false;    // PBx toggle flip-flop (tat/tbt)
+        bool underflow = false; // set by step() when the timer underflowed this cycle
+        void step();            // one system cycle
+        void set_ctrl(uint8_t cr);
+        void set_latch_lo(uint8_t v);
+        void set_latch_hi(uint8_t v);
+        bool running() const { return (state & T_CR_START) != 0; }
+    };
+    static uint16_t next_state(uint16_t s);
+
+    // ---- IFR delay pipeline (VICE ciacore.c) ----
+    enum : uint32_t {
+        IRQ_ACK1   = 0x0001, IRQ_ACK0   = 0x0002, IRQ_ACK_1  = 0x0004, IRQ_ACK_2 = 0x0008,
+        IRQ_D7SET1 = 0x0010, IRQ_D7SET0 = 0x0020, IRQ_D7SET_1 = 0x0040,
+        IRQ_RAISE1 = 0x0100, IRQ_RAISE0 = 0x0200, IRQ_RAISE_1 = 0x0400,
+        IRQ_READ0  = 0x1000, IRQ_READ1  = 0x2000, IRQ_READ2  = 0x4000,
+        IRQ_CLEAR  = IRQ_ACK_2 | IRQ_D7SET_1 | IRQ_RAISE_1 | IRQ_READ2
+    };
+    static constexpr uint8_t IM_TA = 0x01, IM_TB = 0x02, IM_TOD = 0x04, IM_SDR = 0x08, IM_FLAG = 0x10, IM_SET = 0x80;
+
+    bool new_model = false;
+
     // TOD input frequency (from video system)
     bool tod_input_50hz = false;  // false = 60Hz (NTSC), true = 50Hz (PAL)
-    
+
     // Port Registers
     uint8_t pra = 0xFF, prb = 0xFF;
     uint8_t ddra = 0, ddrb = 0;
     uint8_t port_a_input = 0xFF, port_b_input = 0xFF;
 
     // Timers
-    uint16_t timer_a = 0xFFFF, timer_a_latch = 0xFFFF;
-    uint16_t timer_b = 0xFFFF, timer_b_latch = 0xFFFF;
-    bool timer_a_running = false, timer_b_running = false;
-    bool timer_a_oneshot = false, timer_b_oneshot = false;
-    bool timer_a_pb6_output = false, timer_a_toggle = false;
-    bool timer_b_pb7_output = false, timer_b_toggle = false;
-    bool timer_b_count_ta = false; // Cascade mode
+    Timer ta, tb;
 
-    // Control Registers
+    // Control Registers (as written, strobe bit removed)
     uint8_t cra = 0, crb = 0;
 
     // Interrupts
-    uint8_t icr_data = 0, icr_mask = 0;
+    uint8_t icr_mask = 0;       // IMR
+    uint8_t irqflags = 0;       // IFR incl. bit 7
+    uint8_t new_irqflags = 0;   // conditions raised in this cycle
+    uint8_t ack_irqflags = 0;   // bits acknowledged by the last ICR read (new model)
+    uint32_t ifr_delay = 0;
+    bool irq_line = false;
+    bool icr_read_last_cycle = false;   // rdi == rclk-1 (timer B bug, old model)
+    bool tb_bug = false;
 
     // Time of Day (TOD)
     uint8_t tod_10th = 0, tod_sec = 0, tod_min = 0, tod_hr = 1;
@@ -86,8 +141,8 @@ private:
     bool sdr_pending = false;
 
     // Helpers
-    void timer_a_underflow();
-    void timer_b_underflow();
+    void set_irq_flag(uint8_t bits);
+    void run_ifr_cycle();
+    void set_int(bool on);
     void increment_tod();
-    void update_irq();
 };

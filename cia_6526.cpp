@@ -1,7 +1,57 @@
-
 #include "cia_6526.h"
 #include "VICII.h"
 
+
+// =============================================================================
+// Timer (Lorenz model, VICE ciatimer.c)
+// =============================================================================
+
+// The state transition of one system clock: the CR bits are kept, everything
+// else is derived (2-cycle delays for start, force load and one-shot).
+uint16_t CIA_6526::next_state(uint16_t i) {
+	uint16_t t = i & (T_CR_START | T_CR_ONESHOT | T_PHI2IN);
+	if ((i & T_CR_START) && (i & T_PHI2IN)) t |= T_COUNT2;
+	if ((i & T_COUNT2) || ((i & T_STEP) && (i & T_CR_START))) t |= T_COUNT3;
+	if (i & T_COUNT3) t |= T_COUNT;
+	if (i & T_CR_FLOAD) t |= T_LOAD1;
+	if (i & T_LOAD1) t |= T_LOAD;
+	if (i & T_CR_ONESHOT) t |= T_ONESHOT0;
+	if (i & T_ONESHOT0) t |= T_ONESHOT;
+	return t;
+}
+
+void CIA_6526::Timer::step() {
+	if (cnt && (state & T_COUNT3)) cnt--;
+	state = next_state(state);
+	underflow = false;
+	if (cnt == 0 && (state & T_COUNT3)) {
+		state |= T_LOAD | T_OUT;
+		underflow = true;
+	}
+	if (state & T_LOAD) {
+		cnt = latch;
+		state &= ~T_COUNT3;
+	}
+	if ((state & T_OUT) && (state & (T_ONESHOT | T_ONESHOT0))) {
+		state &= ~(T_CR_START | T_COUNT2);
+	}
+}
+
+// bit 0 start, 3 one-shot, 4 force load, 5 = 0: count phi2, 1: count CNT/steps
+void CIA_6526::Timer::set_ctrl(uint8_t cr) {
+	state &= ~T_CR_MASK;
+	state |= (cr & T_CR_MASK) ^ T_PHI2IN;
+}
+
+void CIA_6526::Timer::set_latch_lo(uint8_t v) {
+	latch = (latch & 0xFF00) | v;
+	if (state & T_LOAD) cnt = (cnt & 0xFF00) | v;
+}
+
+void CIA_6526::Timer::set_latch_hi(uint8_t v) {
+	latch = (latch & 0x00FF) | (uint16_t)(v << 8);
+	if ((state & T_LOAD) || !(state & T_CR_START)) cnt = latch;
+}
 
 // =============================================================================
 // CIA 6526 Implementation
@@ -17,13 +67,16 @@ void CIA_6526::reset() {
 	ddra = 0;
 	ddrb = 0;
 
-	timer_a = timer_a_latch = 0xFFFF;
-	timer_b = timer_b_latch = 0xFFFF;
-	timer_a_running = timer_b_running = false;
-	timer_a_oneshot = timer_b_oneshot = false;
-
+	ta = Timer();
+	tb = Timer();
 	cra = crb = 0;
-	icr_data = icr_mask = 0;
+
+	icr_mask = 0;
+	irqflags = new_irqflags = ack_irqflags = 0;
+	ifr_delay = 0;
+	irq_line = false;
+	icr_read_last_cycle = false;
+	tb_bug = false;
 
 	tod_10th = tod_sec = tod_min = 0;
 	tod_hr = 1;
@@ -51,8 +104,61 @@ uint8_t CIA_6526::get_port_a_output() {
 
 uint8_t CIA_6526::get_port_b_output() {
 	uint8_t out = (prb & ddrb) | (port_b_input & ~ddrb);
+	// Timer outputs override PB6/PB7 when enabled: toggle flip-flop, or a
+	// one-cycle pulse in the underflow cycle.
+	if (cra & 0x02) {
+		out &= 0xBF;
+		if ((cra & 0x04) ? ta.toggle : (ta.state & T_OUT) != 0) out |= 0x40;
+	}
+	if (crb & 0x02) {
+		out &= 0x7F;
+		if ((crb & 0x04) ? tb.toggle : (tb.state & T_OUT) != 0) out |= 0x80;
+	}
 	return out;
 }
+
+// -----------------------------------------------------------------------------
+// Interrupt pipeline
+// -----------------------------------------------------------------------------
+
+void CIA_6526::set_int(bool on) {
+	irq_line = on;
+	if (irq_callback) irq_callback(on);
+}
+
+void CIA_6526::set_irq_flag(uint8_t bits) {
+	irqflags |= bits;
+	new_irqflags |= bits;
+	ack_irqflags &= ~bits;
+}
+
+// Once per cycle, after the timers stepped (VICE cia_run_ifr_cycle).
+void CIA_6526::run_ifr_cycle() {
+	uint32_t delay = ifr_delay;
+
+	if (delay & IRQ_ACK0) {
+		irqflags &= ~ack_irqflags;
+		if (!new_model) irqflags &= ~IM_SET;
+		ack_irqflags = 0;
+	}
+
+	if (new_irqflags & icr_mask & 0x1F) {
+		if (new_model && !icr_read_last_cycle) delay |= IRQ_RAISE0 | IRQ_D7SET0;
+		else                                    delay |= IRQ_RAISE1 | IRQ_D7SET1;
+	}
+
+	if (delay & IRQ_D7SET0) irqflags |= IM_SET;
+	if (delay & IRQ_RAISE0) set_int(true);
+
+	new_irqflags = 0;
+	delay <<= 1;
+	delay &= ~IRQ_CLEAR;
+	ifr_delay = delay;
+}
+
+// -----------------------------------------------------------------------------
+// Register access
+// -----------------------------------------------------------------------------
 
 uint8_t CIA_6526::read(uint8_t reg) {
 	reg &= 0x0F;
@@ -71,16 +177,16 @@ uint8_t CIA_6526::read(uint8_t reg) {
 		return ddrb;
 
 	case TALO:
-		return timer_a & 0xFF;
+		return ta.cnt & 0xFF;
 
 	case TAHI:
-		return (timer_a >> 8) & 0xFF;
+		return (ta.cnt >> 8) & 0xFF;
 
 	case TBLO:
-		return timer_b & 0xFF;
+		return tb.cnt & 0xFF;
 
 	case TBHI:
-		return (timer_b >> 8) & 0xFF;
+		return (tb.cnt >> 8) & 0xFF;
 
 	case TOD_10TH:
 		tod_latched = false;  // Reading 10ths unlatches
@@ -108,17 +214,39 @@ uint8_t CIA_6526::read(uint8_t reg) {
 
 	case ICR:
 	{
-		uint8_t val = icr_data;
-		icr_data = 0;  // Reading clears interrupt flags
-		update_irq();
-		return val;
+		// VICE cia_read_ ICR. The flags are cleared one cycle after the read
+		// (ACK1 -> ACK0); on the old CIA the register itself reads clear at once.
+		uint8_t result;
+		icr_read_last_cycle = true;
+		if (tb_bug) {
+			// 6526: a timer B underflow in the cycle after an ICR read is lost
+			irqflags &= ~IM_TB;
+			tb_bug = false;
+		}
+		if (new_model) {
+			if ((ifr_delay & IRQ_RAISE0) && (irqflags & 0x1F)) irqflags |= IM_SET;
+			if (irqflags & 0x9F) ack_irqflags |= (irqflags & 0x9F) | 0x80;
+			ifr_delay |= IRQ_ACK1;
+			ifr_delay &= ~(IRQ_RAISE0 | IRQ_D7SET0);
+			result = irqflags;
+		}
+		else {
+			ifr_delay |= IRQ_ACK1;
+			ifr_delay &= ~IRQ_RAISE0;
+			result = irqflags;
+			irqflags &= IM_SET;
+			new_irqflags = 0;
+		}
+		ifr_delay |= IRQ_READ0;
+		set_int(false);
+		return result;
 	}
 
 	case CRA:
-		return cra;
+		return (cra & ~0x01) | (ta.running() ? 0x01 : 0);
 
 	case CRB:
-		return crb;
+		return (crb & ~0x01) | (tb.running() ? 0x01 : 0);
 
 	default:
 		return 0xFF;
@@ -158,26 +286,19 @@ void CIA_6526::write(uint8_t reg, uint8_t data) {
 		break;
 
 	case TALO:
-		timer_a_latch = (timer_a_latch & 0xFF00) | data;
+		ta.set_latch_lo(data);
 		break;
 
 	case TAHI:
-		timer_a_latch = (timer_a_latch & 0x00FF) | (data << 8);
-		// If timer is stopped, also load the counter
-		if (!timer_a_running) {
-			timer_a = timer_a_latch;
-		}
+		ta.set_latch_hi(data);
 		break;
 
 	case TBLO:
-		timer_b_latch = (timer_b_latch & 0xFF00) | data;
+		tb.set_latch_lo(data);
 		break;
 
 	case TBHI:
-		timer_b_latch = (timer_b_latch & 0x00FF) | (data << 8);
-		if (!timer_b_running) {
-			timer_b = timer_b_latch;
-		}
+		tb.set_latch_hi(data);
 		break;
 
 	case TOD_10TH:
@@ -225,78 +346,93 @@ void CIA_6526::write(uint8_t reg, uint8_t data) {
 		break;
 
 	case ICR:
-		if (data & 0x80) {
-			// Set bits in mask
-			icr_mask |= (data & 0x1F);
+		// VICE ciacore_store ICR
+		if (data & 0x80) icr_mask |= (data & 0x7F);
+		else             icr_mask &= ~(data & 0x7F);
+
+		if ((irqflags & icr_mask & 0x7F) != 0) {
+			// Pending or active interrupts are never cancelled by this.
+			if (!irq_line) {
+				if (new_model) {
+					if (!(ifr_delay & IRQ_READ1)) ifr_delay |= IRQ_RAISE0 | IRQ_D7SET0;
+				}
+				else {
+					ifr_delay |= IRQ_RAISE1 | IRQ_D7SET1;
+				}
+			}
 		}
-		else {
-			// Clear bits in mask
-			icr_mask &= ~(data & 0x1F);
+		else if (!new_model) {
+			if (ifr_delay & IRQ_ACK_1) ifr_delay &= ~(IRQ_RAISE0 | IRQ_D7SET0);
 		}
-		update_irq();
 		break;
 
 	case CRA:
+		if ((data & 0x01) && !(cra & 0x01)) ta.toggle = true;   // start sets the toggle line
+		ta.set_ctrl(data);
 		cra = data & 0xEF;  // Bit 4 is strobe (force load)
-
-		timer_a_running = (data & 0x01) != 0;
-		timer_a_oneshot = (data & 0x08) != 0;
-		timer_a_pb6_output = (data & 0x02) != 0;
-		timer_a_toggle = (data & 0x04) != 0;
-
-		// Force load
-		if (data & 0x10) {
-			timer_a = timer_a_latch;
-		}
 		break;
 
 	case CRB:
+		if ((data & 0x01) && !(crb & 0x01)) tb.toggle = true;
+		// Bit 6 set: count timer A underflows (with or without CNT, which is
+		// high on the C64) - fed as single steps, never as phi2.
+		tb.set_ctrl((data & 0x40) ? (uint8_t)(data | 0x20) : data);
 		crb = data & 0xEF;
-
-		timer_b_running = (data & 0x01) != 0;
-		timer_b_oneshot = (data & 0x08) != 0;
-		timer_b_pb7_output = (data & 0x02) != 0;
-		timer_b_toggle = (data & 0x04) != 0;
-		timer_b_count_ta = (data & 0x60) == 0x40;
-
-		if (data & 0x10) {
-			timer_b = timer_b_latch;
-		}
 		break;
 	}
 }
 
+// =============================================================================
+// Per-cycle update, before the CPU's access of the same cycle
+// =============================================================================
+
 void CIA_6526::execute_cycle() {
-	// Timer A
-	if (timer_a_running) {
-		bool phi2_clock = (cra & 0x20) == 0;  // Count PHI2 unless CNT mode
+	// The ICR-read marker refers to the previous cycle's access.
+	const bool read_prev = icr_read_last_cycle;
+	icr_read_last_cycle = false;
 
-		if (phi2_clock) {
-			if (timer_a == 0) {
-				timer_a_underflow();
-			}
-			else {
-				timer_a--;
-			}
-		}
+	ta.step();
+	if (ta.underflow) {
+		set_irq_flag(IM_TA);
+		ta.toggle = !ta.toggle;
 	}
 
-	// Timer B
-	if (timer_b_running && !timer_b_count_ta) {
-		bool phi2_clock = (crb & 0x60) == 0;  // Count PHI2
-
-		if (phi2_clock) {
-			if (timer_b == 0) {
-				timer_b_underflow();
-			}
-			else {
-				timer_b--;
-			}
-		}
+	tb.step();
+	// Cascade: a timer A underflow is one pulse into timer B's step input,
+	// seen by B's state machine from the next cycle on (VICE: cia_do_step_tb
+	// runs after timer B was brought up to the underflow cycle).
+	if (ta.underflow && (crb & 0x40) && tb.running()) tb.state |= T_STEP;
+	if (tb.underflow) {
+		set_irq_flag(IM_TB);
+		tb.toggle = !tb.toggle;
+		// 6526 timer B bug: an underflow right after an ICR read is dropped
+		// from the next read.
+		tb_bug = (!new_model && read_prev);
+	}
+	else if (!tb.underflow && read_prev) {
+		tb_bug = false;
 	}
 
-	// TOD clock is driven externally via tod_tick()
-	// Called at 50Hz (PAL) or 60Hz (NTSC) from video sync
+	// Timer outputs on PB6/PB7 change with the timers
+	if ((cra | crb) & 0x02) {
+		if (port_b_callback) port_b_callback(get_port_b_output(), ddrb);
+	}
+
+	// Serial port: the shift register interrupt after 8 timer A underflows is
+	// not modeled (the C64 does not use SP/CNT); flag it once per write so
+	// software waiting for it does not hang.
+	if (sdr_pending && ta.underflow) {
+		if (--sdr_count <= 0) { sdr_pending = false; set_irq_flag(IM_SDR); }
+	}
+
+	// Hold the read marker for the ICR read that happens in THIS cycle's CPU
+	// access: run_ifr_cycle for the new model looks at the previous cycle.
+	{
+		const bool save = icr_read_last_cycle;
+		icr_read_last_cycle = read_prev;
+		run_ifr_cycle();
+		icr_read_last_cycle = save;
+	}
 }
 
 // =============================================================================
@@ -304,9 +440,9 @@ void CIA_6526::execute_cycle() {
 // =============================================================================
 void CIA_6526::tod_tick() {
 	if (!tod_running) return;
-	
+
 	tod_divider++;
-	
+
 	// CRA bit 7 selects the expected input frequency:
 	//   Bit 7 = 0: Expects 60Hz, divide by 6 to get 10Hz
 	//   Bit 7 = 1: Expects 50Hz, divide by 5 to get 10Hz
@@ -314,49 +450,11 @@ void CIA_6526::tod_tick() {
 	// Note: If there's a mismatch between actual input frequency and
 	// CRA setting, the TOD will run fast or slow (authentic behavior).
 	int divisor = (cra & 0x80) ? 5 : 6;
-	
+
 	if (tod_divider >= divisor) {
 		tod_divider = 0;
 		increment_tod();
 	}
-}
-
-void CIA_6526::timer_a_underflow() {
-	icr_data |= 0x01;  // Set Timer A underflow flag
-
-	// Reload from latch
-	timer_a = timer_a_latch;
-
-	// One-shot mode stops the timer
-	if (timer_a_oneshot) {
-		timer_a_running = false;
-		cra &= ~0x01;
-	}
-
-	// Cascade to Timer B if configured
-	if (timer_b_count_ta && timer_b_running) {
-		if (timer_b == 0) {
-			timer_b_underflow();
-		}
-		else {
-			timer_b--;
-		}
-	}
-
-	update_irq();
-}
-
-void CIA_6526::timer_b_underflow() {
-	icr_data |= 0x02;  // Set Timer B underflow flag
-
-	timer_b = timer_b_latch;
-
-	if (timer_b_oneshot) {
-		timer_b_running = false;
-		crb &= ~0x01;
-	}
-
-	update_irq();
 }
 
 void CIA_6526::increment_tod() {
@@ -418,23 +516,10 @@ void CIA_6526::increment_tod() {
 	// Check alarm
 	if (tod_10th == alarm_10th && tod_sec == alarm_sec &&
 		tod_min == alarm_min && tod_hr == alarm_hr) {
-		icr_data |= 0x04;  // Set alarm flag
-		update_irq();
-	}
-}
-
-void CIA_6526::update_irq() {
-	bool irq_active = (icr_data & icr_mask & 0x1F) != 0;
-	if (irq_active) {
-		icr_data |= 0x80;  // Set IRQ occurred flag
-	}
-
-	if (irq_callback) {
-		irq_callback(irq_active);
+		set_irq_flag(IM_TOD);
 	}
 }
 
 void CIA_6526::flag_input() {
-	icr_data |= 0x10;  // Set FLAG pin interrupt
-	update_irq();
+	set_irq_flag(IM_FLAG);
 }
