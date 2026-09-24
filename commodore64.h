@@ -211,11 +211,12 @@ public:
 	// Low-level 1541 emulation + IEC serial bus coupling.
 	enum DriveMode { DRIVE_HLE, DRIVE_LLE };
 	DriveMode drive_mode = DRIVE_HLE;
-	// Opt-in: when true, the CPU drives the world one cycle at a time (raster-exact,
-	// via the cpu_cycle_thunk callback). Default false = legacy bunched model (the
-	// world advances per master cycle, CPU is debt-stepped) which is proven-stable
-	// for fastloaders. Toggle via C64System::set_cpu_cycle_accurate().
-	bool cpu_cycle_accurate = false;
+	// Default: the CPU drives the world one cycle at a time (raster-exact, via the
+	// cpu_cycle_thunk callback), so VIC/CIA/SID register writes land on the exact
+	// cycle of the instruction. false = legacy bunched model (the world advances
+	// per master cycle, the CPU is debt-stepped a whole instruction at a time);
+	// opt-out via ini [CPU] CycleAccurate=0. Toggle via C64System::set_cpu_cycle_accurate().
+	bool cpu_cycle_accurate = true;
 	IECBus iec;
 	C1541 drive_lle;
 

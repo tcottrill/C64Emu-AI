@@ -749,10 +749,10 @@ bool C64Bus::world_tick() {
 void C64Bus::execute_frame() {
 	audio_buffer.clear();
 
-	// --- Legacy bunched model (DEFAULT) -------------------------------------
+	// --- Legacy bunched model (OPT-OUT: ini [CPU] CycleAccurate=0) ----------
 	// Advance the world one master cycle at a time and debt-step the CPU when the
-	// bus is available. Proven-stable for the LLE fastloaders; the cycle-accurate
-	// loop inversion below is opt-in. Mirrors the pre-cycle-accuracy code path.
+	// bus is available. A whole instruction executes at once, so its register
+	// writes reach the VIC up to 6 cycles early. Kept as a fallback.
 	if (!cpu_cycle_accurate) {
 		int cycles_done = 0;
 		while (cycles_done < cycles_per_frame) {
@@ -801,7 +801,7 @@ void C64Bus::execute_frame() {
 		return;
 	}
 
-	// --- Raster-exact per-cycle model (OPT-IN) ------------------------------
+	// --- Raster-exact per-cycle model (DEFAULT) -----------------------------
 	// The CPU drives the world: step6502() calls world_tick once per cycle (and
 	// spins it during BA stalls). The frame ends when the VIC completes a frame.
 	frame_done = false;
@@ -1530,10 +1530,9 @@ C64System::C64System() {
 	cpu = new cpu_6502(bus.ram, read_handlers, write_handlers, 0xFFFF, 0, CPU_6510);
 	cpu->set_6510_port_callback(c64_port_callback);
 	bus.cpu = cpu;
-	// The per-cycle callback is registered only when cycle-accurate mode is enabled
-	// (default off = bunched model). Toggle via C64System::set_cpu_cycle_accurate().
-	if (bus.cpu_cycle_accurate)
-		bus.cpu->set_cycle_callback(&C64Bus::cpu_cycle_thunk, &bus);
+	// Register the per-cycle callback (and put the drive CPU in the same mode)
+	// according to the default; C64System::set_cpu_cycle_accurate() toggles it.
+	set_cpu_cycle_accurate(bus.cpu_cycle_accurate);
 }
 
 C64System::~C64System() {

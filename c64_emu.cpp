@@ -717,12 +717,12 @@ bool App_Init() {
 
 	g_c64->set_video_standard(g_video_is_pal);
 
-	// Cycle-accurate CPU/VIC mode (opt-in). Enable with ini [CPU] CycleAccurate=1
-	// or the "-cycle" command-line switch; default off = the proven bunched model.
-	// Makes the CPU drive the VIC one cycle at a time so mid-screen raster effects
-	// land on the exact cycle (the legacy model bunches a whole instruction first).
+	// Cycle-accurate CPU/VIC mode (default on). The CPU drives the VIC one cycle
+	// at a time so mid-screen raster effects land on the exact cycle. Opt out
+	// with ini [CPU] CycleAccurate=0 (legacy model: a whole instruction executes
+	// first, its register writes reach the VIC early); "-cycle" forces it on.
 	{
-		bool cycle_accurate = get_config_int("CPU", "CycleAccurate", 0) != 0;
+		bool cycle_accurate = get_config_int("CPU", "CycleAccurate", 1) != 0;
 		std::wstring cl = GetCommandLineW();
 		if (cl.find(L"-cycle") != std::wstring::npos || cl.find(L"/cycle") != std::wstring::npos)
 			cycle_accurate = true;
