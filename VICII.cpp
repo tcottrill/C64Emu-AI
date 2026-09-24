@@ -6,8 +6,9 @@
 /*
 CPU-visible timing (cycle table, bad lines, BA for matrix and sprite DMA, raster
 IRQ, p/s-accesses) and the draw pipeline (graphics/sprite shift registers, the
-sub-cycle register latencies of the 6569/6567) follow VICE's viciisc core. Not
-modeled: the 1-pixel color register latency and the 8565 grey dots.
+sub-cycle register latencies of the 6569/6567, 1-pixel color register latency,
+BMM fetch latency) follow VICE's viciisc core. Not modeled: the 8565/8562
+(C64C) variants with their grey dots, the 6567R56A, the light pen, the VSP bug.
 Still open: Mode specific resolutions with different window and framebuffer sizes
 Next Full Release:
 TODO: VICII.h - Mode-specific constants for visible heights (roughly 232 NTSC / 284 PAL)
@@ -157,6 +158,8 @@ void VIC_II::reset() {
 	std::memset(sbuf_reg, 0, sizeof(sbuf_reg));
 	std::memset(sbuf_pixel_reg, 0, sizeof(sbuf_pixel_reg));
 	sbuf_expx_flops = sbuf_mc_flops = 0;
+	std::memset(color_prev, 0, sizeof(color_prev));
+	reg11_delay = 0;
 
 	irq_raster = false;
 	irq_sprite_sprite = false;
@@ -512,6 +515,9 @@ bool VIC_II::execute_cycle()
 	if (bad_line && (ci.flags & CF_FETCH_C)) fetch_matrix();
 
 	last_bus_phi2 = 0xFF;
+	// Latched before the CPU's access of this cycle: the fetch logic of the
+	// next cycle sees both the old and the new $D011.
+	reg11_delay = regs[CR1];
 
 	return frame_complete;
 }
@@ -523,9 +529,7 @@ bool VIC_II::execute_cycle()
 uint8_t VIC_II::read_byte(uint16_t addr) {
 	uint16_t full_addr = (vic_bank_addr + addr) & 0xFFFF;
 	// Char ROM phantom mapping (Banks 0/2 at 0x1000-0x1FFF)
-	if (char_rom && (vic_bank_addr & 0x7000) == 0 && (addr & 0x7000) == 0x1000) {
-		return char_rom[addr & 0x0FFF];
-	}
+	if (is_char_rom(addr)) return char_rom[addr & 0x0FFF];
 	return ram[full_addr];
 }
 
@@ -550,25 +554,36 @@ void VIC_II::fetch_matrix() {
 	line_buffer[vmli & 0x3F] = (uint16_t)((uint16_t(color) << 8) | char_code);
 }
 
+bool VIC_II::is_char_rom(uint16_t addr) const {
+	return char_rom && (vic_bank_addr & 0x7000) == 0 && (addr & 0x7000) == 0x1000;
+}
+
+uint16_t VIC_II::g_fetch_addr(uint8_t mode, uint8_t char_code) const {
+	uint16_t addr;
+	if (mode & 0x20) addr = (uint16_t)(((regs[MEMPTR] & 0x08) << 10) | ((vc & 0x3FF) << 3) | rc);
+	else             addr = (uint16_t)(((regs[MEMPTR] & 0x0E) << 10) | (char_code << 3) | rc);
+	// ECM forces address lines 9 and 10 low (text and bitmap alike).
+	if (mode & 0x40) addr &= 0x39FF;
+	return addr;
+}
+
 void VIC_II::fetch_graphics() {
 	// G-Access: Fetch Bitmap / Font pixels
 	c_data = line_buffer[vmli & 0x3F];
 	uint8_t char_code = c_data & 0xFF;
-	uint16_t addr = 0;
+	// Clearing BMM reaches the address generator one cycle late, setting it
+	// does not (VICE: regs[0x11] | (reg11_delay & 0x20)). ECM is immediate.
+	const uint8_t mode = (uint8_t)(regs[CR1] | (reg11_delay & 0x20));
+	uint16_t addr = g_fetch_addr(mode, char_code);
 
-	bool bmm = regs[CR1] & 0x20;
-	bool ecm = regs[CR1] & 0x40;
-
-	if (bmm) {
-		uint16_t bitmap_base = ((regs[MEMPTR] & 0x08) << 10);
-		addr = bitmap_base + ((vc & 0x3FF) * 8) + rc;
+	// 6569/6567 quirk (VICE vicii_fetch_graphics): on the cycle BMM changes,
+	// if the fetch moves from RAM to the character ROM, the low address byte
+	// is still the one of the previous mode.
+	if ((regs[CR1] ^ reg11_delay) & 0x20) {
+		const uint16_t from = g_fetch_addr(reg11_delay, char_code);
+		const uint16_t to   = g_fetch_addr(regs[CR1], char_code);
+		if (!is_char_rom(from) && is_char_rom(to)) addr = (from & 0x00FF) | (to & 0x3F00);
 	}
-	else {
-		uint16_t char_base = ((regs[MEMPTR] & 0x0E) << 10);
-		addr = char_base + (char_code * 8) + rc;
-	}
-	// ECM forces address lines 9 and 10 low (text and bitmap alike).
-	if (ecm) addr &= 0x39FF;
 
 	g_data = read_byte(addr);
 
@@ -863,15 +878,19 @@ void VIC_II::draw_pixel()
 		const int x = beam_x + 104 - x_output_offset_pixels;
 		if (!y_visible || x < 0 || x >= C64_SCREEN_WIDTH) continue;
 
+		// Color registers are resolved one pixel late (VICE draw_colors_6569):
+		// a write during this cycle reaches pixels 1-7, pixel 0 still sees
+		// the values from before it.
+		const uint8_t* cr = (p == 0) ? color_prev : &regs[EC];
 		uint8_t color;
 		if (main_border_ff) {
-			color = regs[EC];
+			color = cr[0];
 		}
 		else if (top_sprite >= 0 && !(gfx_is_fg && (spr_pri_bits & (1 << top_sprite)))) {
 			switch (sbuf_pixel_reg[top_sprite]) {
-			case 1:  color = regs[SPMC0]; break;
-			case 2:  color = regs[SP0C + top_sprite]; break;
-			default: color = regs[SPMC1]; break;
+			case 1:  color = cr[SPMC0 - EC]; break;
+			case 2:  color = cr[SP0C - EC + top_sprite]; break;
+			default: color = cr[SPMC1 - EC]; break;
 			}
 		}
 		else {
@@ -880,10 +899,10 @@ void VIC_II::draw_pixel()
 			case K_VBUF_H:  color = (uint8_t)((c_reg >> 4) & 0x0F); break;
 			case K_CBUF:    color = cbuf; break;
 			case K_CBUF_MC: color = cbuf & 0x07; break;
-			case K_EXT:     color = regs[B0C + ((c_reg >> 6) & 3)]; break;
-			case K_B0:      color = regs[B0C]; break;
-			case K_B1:      color = regs[B1C]; break;
-			case K_B2:      color = regs[B2C]; break;
+			case K_EXT:     color = cr[B0C - EC + ((c_reg >> 6) & 3)]; break;
+			case K_B0:      color = cr[B0C - EC]; break;
+			case K_B1:      color = cr[B1C - EC]; break;
+			case K_B2:      color = cr[B2C - EC]; break;
 			default:        color = 0; break;
 			}
 		}
@@ -894,6 +913,7 @@ void VIC_II::draw_pixel()
 	// End of cycle: advance the pipes
 	// ---------------------------------------------------------------------
 	for (int s = 0; s < 8; ++s) sprite_x_pipe[s] = sprites[s].x;
+	std::memcpy(color_prev, &regs[EC], sizeof(color_prev));
 
 	c_pipe1 = c_pipe0;
 	gbuf_pipe1 = gbuf_pipe0;

@@ -339,7 +339,58 @@ static void test_sprite_x_expand_and_mc() {
     CHECK(px(106, 110) == C64_PALETTE[0]);   // transparent -> background (black)
 }
 
+static void test_color_latency() {
+    // $D021 written in cycle 20 of line 60: pixel 0 of that cycle's group keeps
+    // the old color, pixels 1-7 get the new one. Cycle 20 covers X 48..55 in
+    // the display window (group of cycle N = X (N-14)*8 .. +7).
+    Rig r(true);
+    r.vic->write(VIC_II::B0C, 6);
+    auto px = [&](int x, int line) { return r.vic->frame_buffer[(line - 20) * C64_SCREEN_WIDTH + (x + 8)]; };
+    r.run_to_frame_end();
+    r.run_to(60, 20);
+    r.vic->write(VIC_II::B0C, 2);
+    r.run_to(60, 40);
+    CHECK(px(47, 60) == C64_PALETTE[6]);
+    CHECK(px(48, 60) == C64_PALETTE[6]);
+    CHECK(px(49, 60) == C64_PALETTE[2]);
+    CHECK(px(55, 60) == C64_PALETTE[2]);
+    CHECK(px(56, 60) == C64_PALETTE[2]);
+
+    // Same for the border color, in the left border.
+    r.vic->write(VIC_II::EC, 0);
+    r.run_to(80, 15);
+    r.vic->write(VIC_II::EC, 5);
+    r.run_to(80, 40);
+    CHECK(px(8, 80) == C64_PALETTE[0]);
+    CHECK(px(9, 80) == C64_PALETTE[5]);
+}
+
+static void test_bmm_fetch_latency() {
+    // Clearing BMM in cycle N: the g-fetch of cycle N+1 still uses the bitmap
+    // address, and because that fetch moves from RAM to the character ROM the
+    // low address byte stays the bitmap one (6569/6567 quirk). Cycle N+2 is text.
+    // Line 51 = row 0 / rc 0. Bitmap at $0000 (MEMPTR $14), charset ROM $1000.
+    Rig r(true);
+    for (int i = 0; i < 40; ++i) { g_ram[0x0400 + i] = 1; g_col[i] = 7; }
+    std::memset(&g_chr[8], 0xFF, 8);         // char 1: all set
+    g_chr[0x78] = 0x0F;                      // char 15 row 0: right half (quirk address $1078)
+    g_ram[0x70] = 0xFF;                      // bitmap column 14 row 0
+    g_ram[0x78] = 0xF0;                      // bitmap column 15 row 0: left half
+    r.vic->write(VIC_II::CR1, 0x3B);         // BMM on
+    auto px = [&](int x, int line) { return r.vic->frame_buffer[(line - 20) * C64_SCREEN_WIDTH + (x + 8)]; };
+    r.run_to_frame_end();
+    r.run_to(51, 30);                        // g-fetch of column 14 done
+    r.vic->write(VIC_II::CR1, 0x1B);         // BMM off
+    r.run_to(51, 50);
+    CHECK(px(136, 51) == C64_PALETTE[7]);    // column 14: bitmap $FF, shown as text foreground
+    CHECK(px(144, 51) == C64_PALETTE[0]);    // column 15: quirk data $0F, not bitmap $F0
+    CHECK(px(151, 51) == C64_PALETTE[7]);
+    CHECK(px(152, 51) == C64_PALETTE[7]);    // column 16: text, char 1
+}
+
 static void run_all() {
+    test_color_latency();
+    test_bmm_fetch_latency();
     test_gfx_alignment();
     test_sprite_x_expand_and_mc();
     test_register_read_masks();

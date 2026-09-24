@@ -187,6 +187,8 @@ private:
     uint32_t  sbuf_reg[8];               // 24-bit sprite shift registers
     uint8_t   sbuf_pixel_reg[8];
     uint8_t   sbuf_expx_flops, sbuf_mc_flops;
+    uint8_t   color_prev[15];            // $D020-$D02E as of the previous cycle (1-pixel color latency)
+    uint8_t   reg11_delay;               // $D011 as of the previous cycle (BMM fetch latency)
     uint16_t line_buffer[64];   // Internal line buffer (12-bit: 8-bit char + 4-bit color), VMLI is 6-bit
 
 
@@ -220,6 +222,8 @@ private:
     void draw_pixel();          // Renders 8 pixels for the current cycle
     void fetch_matrix();        // C-Access (Video Matrix + Color RAM)
     void fetch_graphics();      // G-Access (Character/Bitmap Data)
+    bool is_char_rom(uint16_t addr) const;
+    uint16_t g_fetch_addr(uint8_t mode, uint8_t char_code) const;
     void fetch_idle_graphics(); // G-Access in idle state ($3FFF / $39FF)
     void fetch_sprites_phi1(const CycleInfo& ci); // p-access / s-access 1
     void fetch_sprites_phi2(const CycleInfo& ci); // s-access 0 / s-access 2
