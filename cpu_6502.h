@@ -292,6 +292,7 @@ private:
 	uint8_t ddr = 0x00;       // $0000 Data Direction
 	uint8_t port_out = 0x00;  // $0001 Output Latch (What CPU wrote)
 	uint8_t port_in = 0xFF;   // $0001 Input Pins (External hardware, default high)
+	bool skip_poll = false;   // BRK: no interrupt poll at the end of the sequence
 
 	// Callback for banking
 	PortCallback port_cb = nullptr;

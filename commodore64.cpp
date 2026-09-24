@@ -356,7 +356,7 @@ uint8_t C64Bus::read(uint16_t addr) {
 	// 6510 On-Chip Ports
 	if (addr == 0x0000) return cpu_ddr;
 	if (addr == 0x0001) {
-		return (uint8_t)((cpu_port_val & cpu_ddr) | (0xFF & ~cpu_ddr));
+		return (uint8_t)((cpu_port_val & cpu_ddr) | ((0x17 | cpu_port_float) & ~cpu_ddr));
 	}
 
 	uint8_t banking = (uint8_t)((cpu_port_val | (uint8_t)~cpu_ddr) & 0x07);
@@ -547,7 +547,9 @@ uint8_t C64Bus::read_io(uint16_t addr) {
 			uint8_t row_select = cia1.get_port_a_output();
 			uint8_t kb_cols = keyboard.scan(row_select);
 			uint8_t joy1 = joystick1.read();
-			return kb_cols & joy1;
+			// Through the CIA so DDRB and the timer outputs on PB6/PB7 apply.
+			cia1.set_port_b_input(kb_cols & joy1);
+			return cia1.read(reg);
 		}
 		if (reg == CIA_6526::PRA) {
 			uint8_t joy2 = joystick2.read();
@@ -840,7 +842,11 @@ void C64Bus::reset() {
 	drive_clock_accum = 0;
 	vic.set_vic_bank(0);         // CIA2 PA isn't written until the KERNAL runs; default bank 0
 
-	if (cpu) cpu->reset6502();
+	if (cpu) {
+		cpu->reset6502();
+		cpu_port_float = (uint8_t)(cpu_port_val & cpu_ddr & 0xC8);
+		cpu->set_6510_port_in((uint8_t)(0x17 | cpu_port_float));
+	}
 
 	// EasyFlash: a C64 reset returns the control register to its boot state, so the
 	// cart re-boots in Ultimax from bank 0 ROMH (the cart's code reprograms $DE02).
@@ -1512,6 +1518,12 @@ static void c64_port_callback(uint8_t data, uint8_t dir) {
 		g_c64_bus->cpu_ddr = dir;
 		g_c64_bus->cpu_port_data = data;
 		g_c64_bus->cpu_port_dir = dir;
+		// Input pins: bits 0-2 and 4 (cassette sense, no datasette) are pulled
+		// high, bit 5 (motor) reads 0, bits 3, 6 and 7 are unconnected: as inputs
+		// they keep the level last driven while they were outputs (Lorenz
+		// CPUPORT; VICE also models a slow fall-off, not done here).
+		g_c64_bus->cpu_port_float = (uint8_t)(((g_c64_bus->cpu_port_float & ~dir) | (data & dir)) & 0xC8);
+		if (g_c64_bus->cpu) g_c64_bus->cpu->set_6510_port_in((uint8_t)(0x17 | g_c64_bus->cpu_port_float));
 	}
 }
 // =============================================================================

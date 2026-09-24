@@ -230,6 +230,7 @@ public:
 	bool cia2_nmi = false;
 	uint8_t cpu_ddr = 0x00;
 	uint8_t cpu_port_val = 0xFF;
+	uint8_t cpu_port_float = 0x00;   // bits 3/6/7 as last driven while outputs (they float when inputs)
 	uint8_t exrom = 1;
 	uint8_t game = 1;
 

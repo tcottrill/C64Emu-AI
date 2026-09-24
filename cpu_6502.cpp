@@ -625,14 +625,10 @@ void cpu_6502::check_and_notify_6510(uint8_t old_ddr, uint8_t old_port)
 {
 	if (port_cb)
 	{
-		// Calculate Effective Output (What the PLA/MMU sees)
-		// The MMU only cares about bits driven as Output.
-		uint8_t old_eff = old_port & old_ddr;
-		uint8_t new_eff = port_out & ddr;
-
-		// Only trigger callback if the effective banking bits actually changed.
-		// This saves CPU cycles by not rebuilding the memory map on useless writes.
-		if (old_eff != new_eff) {
+		// Notify on any change of either register: what the board sees also
+		// depends on the input bits (a C64 reads them as pulled high), so a
+		// DDR change with the same output latch still changes the banking.
+		if (old_ddr != ddr || old_port != port_out) {
 			port_cb(port_out, ddr);
 		}
 	}
@@ -1105,7 +1101,8 @@ int cpu_6502::step6502()
 
 		(this->*opcode_table[opcode].addressing_mode)();
 		(this->*opcode_table[opcode].instruction)();
-		poll_interrupt_pins();
+		if (skip_poll) { skip_poll = false; irq_polled = nmi_polled = false; }
+		else poll_interrupt_pins();
 		finish_cycle_report();
 
 		if (irq_inhibit_one > 0)
@@ -2086,6 +2083,9 @@ void cpu_6502::brk6502()
 	const uint8_t lo = read_cycle(vector);
 	const uint8_t hi = read_cycle(static_cast<uint16_t>(vector + 1));
 	PC = lo | (hi << 8);
+	// The interrupt sequence does not poll: an NMI that misses the hijack
+	// window (Lorenz NMI test) is taken after the handler's first instruction.
+	skip_poll = true;
 }
 
 // -----------------------------------------------------------------------------
