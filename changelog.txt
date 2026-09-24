@@ -1,3 +1,36 @@
+## C64Emu - VIC-II / CIA accuracy update (2026-09-23)
+
+### VIC-II (audited against VICE 3.10 viciisc)
+- Per-cycle schedule table (PAL 6569 / NTSC 6567R8): sprite DMA steals CPU cycles (BA),
+  real p/s-accesses, bad line re-evaluated every cycle, DEN latched in line $30
+- Raster IRQ is edge-triggered and checked every cycle (line 0 fires in cycle 2)
+- BA->AEC prefetch window ($FF matrix data / bus value for the first 3 cycles)
+- VICE draw pipeline: graphics and sprite shift registers, sub-cycle register latencies
+  (mode bits, sprite priority/expansion/multicolor), 1-pixel color register latency,
+  BMM fetch latency; sprites and collisions under the border; sprite X wrap; invalid
+  modes black; unused register bits read high; $D01E/$D01F read-only
+- Idle state fetches $3FFF/$39FF; open side borders no longer smear column 39
+
+### CIA 6526 (Lorenz/VICE model)
+- Timers: 2-cycle start, force-load and one-shot delays, exact cascade timing, PB6/PB7
+  toggle and pulse outputs; IFR pipeline of the old 6526 (IRQ one cycle after the flag)
+- CIA1 port B reads include the timer outputs
+
+### CPU / memory
+- Cycle-accurate CPU mode is the default ([CPU] CycleAccurate=0 restores the old model)
+- BRK does not poll interrupts at the end of its sequence (NMI after the hijack window)
+- 6510 port: banking follows DDR changes; input bits read as on hardware (bits 3/6/7 float)
+- The "Street Rod" BA hack is off by default ([Drive] RasterLoaderBaHack=1 restores it)
+
+### Audio
+- Auto-warp follows IEC traffic instead of the drive motor: digis right after a load are
+  no longer garbled
+
+### Tests
+- Lorenz C64 test suite 2.15: all 265 programs pass (tests/diag_lorenz.cpp, headless)
+- New test_vicii (85 checks) and test_cia (34 checks) in run_tests.bat; diag_bench,
+  diag_shot, diag_speech, diag_trap harnesses
+
 ## C64Emu — 1541 LLE drive & 6502 core accuracy update (2026-07-10)
 
 ### 1541 drive (LLE)
