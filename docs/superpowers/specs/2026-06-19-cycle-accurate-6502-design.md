@@ -2,7 +2,7 @@
 
 **Date:** 2026-06-19
 **Status:** Approved (pre-implementation)
-**Author:** ccottrill14@gmail.com + Claude
+**Author:** Tim Cottrill + Claude
 
 ## Goal
 
