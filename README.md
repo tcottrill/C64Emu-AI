@@ -21,13 +21,13 @@ This version is the 82nd revision of the codebase. This took approximately 1 wee
 
 - **VIC-Article.txt** by Christian Bauer
 - **chips** sources by floooh: https://github.com/floooh/chips
-- **reSID** by Simon Owen: https://github.com/simonowen/resid (attempted verbatim implementation)
+- **reSID** by Dag Lem, in Simon Owen's 16-bit variant: https://github.com/simonowen/resid (the SID is the real reSID core, in `resid16/`)
 
 The rest was mostly developed by Gemini 3 with extra additions from Claude and ChatGPT when credits ran out with the other two.
 
 This is a learning project for me in LLM training and script development, as well as an acid test for my 6502 emulator.
 
-**All of the AI developed code should be considered open source to do with as you would. All other code is the copyright of the respective parties.**
+**The project as a whole is licensed under the GNU General Public License, version 3 or later. See [License](#license). All other code is the copyright of the respective parties.**
 
 ---
 
@@ -361,9 +361,13 @@ These issues, along with VIC-II updates, are targeted for the next release.
 
 ## License
 
-All AI-generated code is released as open source - do with it as you would.
+C64Emu is free software, licensed under the GNU General Public License, version 3 or (at your option) any later version. The full text is in [LICENSE](LICENSE). It comes with no warranty.
 
-Non-AI components retain their original copyrights:
+Components with their own notices, all compatible with GPL-3:
+- reSID (`resid16/`) by Dag Lem, GPL version 2 or later; see `resid16/COPYING`
+- Audio mixer and host audio/input code (`mixer.*`, `host/`), GPL version 3 or later
+
+Other components retain their original copyrights:
 - cpu_6502 core based on work by Neil Bradley, with contributions from MAME and FakeNes
 - Pepto's C64 palette used for accurate colors
 

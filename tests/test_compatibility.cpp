@@ -2,6 +2,9 @@
 #include "commodore64.h"
 #include <cstring>
 #include <memory>
+#include <cstdio>
+#include <fstream>
+#include <vector>
 
 static void keyboard_scanning() {
     auto bus = std::make_unique<C64Bus>();
@@ -29,6 +32,60 @@ static void keyboard_scanning() {
     CHECK_EQ(bus->read(0xdc01), 0xfe);
     bus->joystick2.reset();
     CHECK_EQ(bus->read(0xdc01), 0xff);
+    // A timer output enabled on PB6 drives the pin: a held key in that column
+    // on a selected row must not pull it low. Starting the timer in toggle
+    // mode sets the output high; the long latch keeps it from underflowing.
+    bus->write(0xdc04, 0xff); bus->write(0xdc05, 0xff);
+    bus->write(0xdc0e, 0x07);                       // start, PB6 on, toggle
+    bus->write(0xdc02, 0xff); bus->write(0xdc03, 0);
+    bus->write(0xdc00, 0xfe);                       // select row 0
+    bus->keyboard.reset();
+    bus->keyboard.key_down(6);                      // row 0, column 6
+    CHECK_EQ(bus->read(0xdc01), 0xff);
+    bus->keyboard.key_down(5);                      // column 5 still reads low
+    CHECK_EQ(bus->read(0xdc01), 0xdf);
+    bus->keyboard.reset();
+    bus->write(0xdc0e, 0);
+}
+
+static void write_cycles_ignore_ba() {
+    // The 6510 honors RDY only on reads: with BA low, a read cycle stalls and
+    // a write cycle goes through.
+    auto sys = std::make_unique<C64System>();
+    auto& bus = sys->bus;
+    bus.vic.write(VIC_II::CR1, 0x1b);               // display on: bad lines occur
+    int stalled_reads = 0, completed_writes = 0;
+    for (int cycle = 0; cycle < 3 * 312 * 65; ++cycle) {
+        sys->cpu->cycle_is_write = (cycle & 1) != 0;
+        const bool available = bus.world_tick();
+        if (!bus.vic.is_ba_low()) continue;
+        if (sys->cpu->cycle_is_write) { CHECK(available); ++completed_writes; }
+        else { CHECK(!available); ++stalled_reads; }
+    }
+    sys->cpu->cycle_is_write = false;
+    CHECK(stalled_reads > 0);
+    CHECK(completed_writes > 0);
+}
+
+static void hle_rejects_non_d64() {
+    // The HLE drive writes sector data back to its image: anything that is
+    // not a D64 layout (a G64 in particular) must be refused.
+    const char* path = "tests/_hle_reject.g64";
+    {
+        std::vector<uint8_t> g64(174848, 0);
+        std::memcpy(g64.data(), "GCR-1541", 8);
+        std::ofstream f(path, std::ios::binary);
+        f.write((const char*)g64.data(), g64.size());
+    }
+    C1541HLE drive;
+    CHECK(!drive.mount_d64(path));
+    {
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        std::vector<uint8_t> big(330000, 0);
+        f.write((const char*)big.data(), big.size());
+    }
+    CHECK(!drive.mount_d64(path));
+    std::remove(path);
 }
 
 static void render_frames(VIC_II& vic) {
@@ -83,5 +140,5 @@ static void ultimax_graphics() {
         CHECK_EQ(pixel(), C64_PALETTE[(bank & 1) ? 7 : 6]);
     }
 }
-static void run_all() { keyboard_scanning(); ultimax_graphics(); }
+static void run_all() { keyboard_scanning(); write_cycles_ignore_ba(); hle_rejects_non_d64(); ultimax_graphics(); }
 TEST_MAIN()

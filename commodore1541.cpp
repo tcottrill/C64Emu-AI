@@ -52,13 +52,19 @@ bool C1541HLE::mount_d64(const std::string& path) {
         LOG_ERROR("[1541] Failed to open D64: %s", path.c_str()); 
         return false; 
     }
-    this->d64_path = path;
-    disk_data.assign((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    if (disk_data.size() < D64_SIZE_35_TRACKS) { 
-        LOG_ERROR("[1541] D64 file too small: %zu bytes (need %zu)", disk_data.size(), D64_SIZE_35_TRACKS);
-        has_disk = false; 
-        return false; 
+    // Validate before touching the mounted disk. Only real D64 layouts are
+    // accepted (35/40 tracks, with or without the per-sector error table): a
+    // G64 or any other file would be overwritten with sector data on SAVE.
+    std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const size_t n = data.size();
+    const bool d64_size = n == D64_SIZE_35_TRACKS || n == D64_SIZE_35_TRACKS + 683 ||
+                          n == D64_SIZE_40_TRACKS || n == D64_SIZE_40_TRACKS + 768;
+    if (!d64_size || std::memcmp(data.data(), "GCR-1541", 8) == 0) {
+        LOG_ERROR("[1541] Not a D64 image (%zu bytes): %s", n, path.c_str());
+        return false;
     }
+    this->d64_path = path;
+    disk_data = std::move(data);
     has_disk = true;
     LOG_INFO("[1541] Mounted D64: %s (%zu bytes)", path.c_str(), disk_data.size());
     return true;
@@ -1603,12 +1609,24 @@ void C1541HLE::flush_to_disk() {
         LOG_INFO("[1541] flush_to_disk: No path set, skipping");
         return;
     }
-    std::ofstream o(fs::u8path(d64_path), std::ios::binary | std::ios::trunc);
-    if (o.is_open()) {
-        o.write((char*)disk_data.data(), disk_data.size());
+    // Temporary file + rename: a failed write must not truncate the image.
+    const auto temp = fs::u8path(d64_path + ".tmp");
+    std::error_code ec;
+    bool ok = false;
+    {
+        std::ofstream o(temp, std::ios::binary | std::ios::trunc);
+        if (o.is_open()) {
+            o.write((char*)disk_data.data(), disk_data.size());
+            o.flush();
+            ok = o.good();
+        }
+    }
+    if (ok) { fs::rename(temp, fs::u8path(d64_path), ec); ok = !ec; }
+    if (ok) {
         LOG_INFO("[1541] flush_to_disk: Wrote %zu bytes to '%s'", disk_data.size(), d64_path.c_str());
     } else {
-        LOG_ERROR("[1541] flush_to_disk: Failed to open '%s' for writing", d64_path.c_str());
+        fs::remove(temp, ec);
+        LOG_ERROR("[1541] flush_to_disk: Failed to write '%s'", d64_path.c_str());
     }
 }
 

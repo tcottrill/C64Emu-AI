@@ -140,10 +140,12 @@ static void write_gate_phase() {
     data[28]=64;data[29]=0;
     data[30+19]=0x54;data[30+20]=data[30+21]=0xff;data[30+22]=0x52;
     {std::ofstream f(path,std::ios::binary);f.write((const char*)data.data(),data.size());}
-    for(bool empty:{false,true}) {
+    // Open the gate both on a byte boundary (416 = 16 bytes at 26 cycles) and
+    // four cycles into a byte: the gate must not move the disk either way.
+    for(int lead:{416,420}) for(bool empty:{false,true}) {
         GCRDisk control,writer;CHECK(control.mount_d64(path));CHECK(writer.mount_d64(path));
         control.set_track(1);writer.set_track(1);control.set_density(3);writer.set_density(3);
-        for(int c=0;c<416;++c){control.tick_surface();writer.tick_surface();}
+        for(int c=0;c<lead;++c){control.tick_surface();writer.tick_surface();}
         if(empty){control.step(1);writer.step(1);}
         // Cover both a full write-byte interval on empty media and a shorter
         // gate pulse on formatted media, before a byte is committed.

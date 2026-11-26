@@ -581,9 +581,10 @@ uint8_t C64Bus::read_io(uint16_t addr) {
 			uint8_t rows = cia1.get_port_a_output() & joystick2.read();
 			uint8_t cols = cia1.get_port_b_output() & joystick1.read();
 			keyboard.resolve_pins(rows, cols);
-			// Seed levels already include DDRs and timer overrides. Read pin
-			// levels, including external lows on pins configured as outputs.
-			return reg == CIA_6526::PRA ? rows : cols;
+			// Read pin levels, including external lows on pins configured as
+			// outputs. A timer output enabled on PB6/PB7 drives its pin last:
+			// the keyboard matrix cannot pull it low (VICE read_ciapb order).
+			return reg == CIA_6526::PRA ? rows : cia1.apply_pb_timer_outputs(cols);
 		}
 		return cia1.read(reg);
 	}
@@ -775,6 +776,10 @@ bool C64Bus::world_tick() {
 	if (g_d012_recent > 0) g_d012_recent--;
 	if (g_disable_ba) return true;
 	if (g_raster_loader_ba_hack && drive_mode == DRIVE_LLE && drive_lle.motor_on() && g_d012_recent > 0) return true;
+	// The 6510 only honors RDY on read cycles: after BA drops it still completes
+	// up to three consecutive writes and halts on the first read. That is why
+	// the VIC waits three cycles before taking AEC.
+	if (cpu && cpu->cycle_is_write) return true;
 	return !vic.is_ba_low();     // false -> CPU read stalls this cycle
 }
 

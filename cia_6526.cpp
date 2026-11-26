@@ -110,9 +110,12 @@ uint8_t CIA_6526::get_port_a_output() {
 }
 
 uint8_t CIA_6526::get_port_b_output() {
-	uint8_t out = (prb & ddrb) | (port_b_input & ~ddrb);
-	// Timer outputs override PB6/PB7 when enabled: toggle flip-flop, or a
-	// one-cycle pulse in the underflow cycle.
+	return apply_pb_timer_outputs((prb & ddrb) | (port_b_input & ~ddrb));
+}
+
+// Timer outputs override PB6/PB7 when enabled: toggle flip-flop, or a
+// one-cycle pulse in the underflow cycle.
+uint8_t CIA_6526::apply_pb_timer_outputs(uint8_t out) const {
 	if (cra & 0x02) {
 		out &= 0xBF;
 		if ((cra & 0x04) ? ta.toggle : (ta.state & T_OUT) != 0) out |= 0x40;

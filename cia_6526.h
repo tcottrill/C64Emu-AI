@@ -41,6 +41,8 @@ public:
     void set_port_b_input(uint8_t value);
     uint8_t get_port_a_output();
     uint8_t get_port_b_output();
+    // Force PB6/PB7 to the timer A/B output levels where CRA/CRB bit 1 enables them.
+    uint8_t apply_pb_timer_outputs(uint8_t pins) const;
     void flag_input(); // FLAG pin trigger
 
     // Serial pins are open drain: true means released/high. Change inputs

@@ -302,14 +302,23 @@ void GCRDisk::flush_track() {
 
 bool GCRDisk::flush_to_file() {
     if (!image_dirty || image_path.empty()) return false;
-    std::ofstream f(std::filesystem::u8path(image_path), std::ios::binary | std::ios::trunc);
-    if (!f) return false;
-    const auto& output = g64 ? g64_image : image;
-    f.write(reinterpret_cast<const char*>(output.data()), (std::streamsize)output.size());
-    if (!g64 && !error_info.empty())    // keep the error-info variant a valid error-info .d64
-        f.write(reinterpret_cast<const char*>(error_info.data()), (std::streamsize)error_info.size());
-    f.flush();
-    if (!f) return false;
+    // Write a sibling temporary file and rename it over the image, so a failed
+    // or short write (disk full, locked file) never truncates the original.
+    const auto target = std::filesystem::u8path(image_path);
+    const auto temp = std::filesystem::u8path(image_path + ".tmp");
+    std::error_code ec;
+    {
+        std::ofstream f(temp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        const auto& output = g64 ? g64_image : image;
+        f.write(reinterpret_cast<const char*>(output.data()), (std::streamsize)output.size());
+        if (!g64 && !error_info.empty())    // keep the error-info variant a valid error-info .d64
+            f.write(reinterpret_cast<const char*>(error_info.data()), (std::streamsize)error_info.size());
+        f.flush();
+        if (!f) { f.close(); std::filesystem::remove(temp, ec); return false; }
+    }
+    std::filesystem::rename(temp, target, ec);
+    if (ec) { std::filesystem::remove(temp, ec); return false; }
     image_dirty = false;
     return true;
 }
@@ -438,10 +447,18 @@ bool GCRDisk::tick_surface(bool writing) {
     if (writing) {
         // Retain the byte writer's alignment/pacing until bit-level write
         // splices and variable-density track geometry are implemented.
-        if (!was_writing) cycle_accum = 0;
+        const int byte_cycles = cur_cpb();
+        if (!was_writing) {
+            // Opening the gate must not move the disk: start the byte timer
+            // from the angle already covered inside the byte under the head.
+            cycle_accum = 0;
+            if (!cur_track_gcr.empty()) {
+                const int period = (track_prefix[head_pos+1]-track_prefix[head_pos])/8;
+                cycle_accum = (head_bit*period + media_phase) * byte_cycles / (period*8);
+            }
+        }
         was_writing = true;
         reset_reader();
-        const int byte_cycles = cur_cpb();
         const bool ready = ++cycle_accum >= byte_cycles;
         if (ready) cycle_accum = 0;
         if (cur_track_gcr.empty()) {
