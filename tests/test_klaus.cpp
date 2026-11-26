@@ -25,7 +25,7 @@ static MemoryWriteByte write_handlers[] = {
 
 int main(int argc, char* argv[]) {
     const char* bin = argc > 1 ? argv[1] : std::getenv("KLAUS_BIN");
-    if (!bin || !*bin) { std::printf("SKIP: set KLAUS_BIN\n0 checks, 0 failures\n"); return 0; }
+    if (!bin || !*bin) { std::printf("SKIP: set KLAUS_BIN\n0 checks, 0 failures\n"); return 77; }   // 77 = skipped
     const uint16_t success = 0x3469;
 
     FILE* fp = std::fopen(bin, "rb");

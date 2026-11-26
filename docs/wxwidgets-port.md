@@ -142,3 +142,9 @@ Seeks preserve proportional spindle phase across unequal track lengths and per-b
 Final verification: Windows CTest 14/14; Linux CTest 13/13. The bitstream test makes 44,667 checks, and the surface regression makes 194. Real-ROM PAL/NTSC loads pass for generated D64, ordinary G64 and G64 tracks rotated three bits, on both hosts. SAVE tests use temporary disk copies and verify the directory entry, load address and all 16 payload bytes after motor-off flush. GUI boot/startup/fullscreen and worker lifecycle checks pass on Windows and Linux; native main/keypad Enter tests pass from `x64/Release` with its local ROM directory. Both shared GUI builds and the retained native Windows build succeed. Existing native NOMINMAX/conversion warnings remain.
 
 Artifacts are under `test-output/bitstream-*`; the updated shared Windows binary is `x64/Release/C64Emu.exe`. The keyboard harness now waits for boot progress, labels its windows, captures client painting independently of desktop occlusion, and uses marshalled WM_GETTEXT rather than passing a pointer in a cross-process SB_GETTEXT message. Earlier harness startup/activation/status-query failures are not counted as successful verification; the final labeled release-directory run passed both keys. No commit or game-image modification was made.
+
+## ROM folder and ROM-dependent tests
+
+The ROM folder is taken from `--rom-dir`, then from `[Paths] RomDir` in the ini, then from `roms` beside the executable. File > Set ROM Folder saves the choice and, when the machine could not start for lack of ROMs, boots it at once.
+
+Tests that boot the real machine are registered when CMake is given the ROM folder: `-DC64_TEST_ROM_DIR=/path/to/roms` adds `worker` and `disk_load` and lets `c1541_boot` run. A test whose input file is not available exits with code 77 and is reported as skipped by CTest and `tests/run_tests.bat`.

@@ -4,12 +4,14 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <functional>
+#include <string>
 #include <memory>
 #include <mutex>
 #include <thread>
 
 namespace frontend {
-enum class Action { Stop, Key, Release, Active, Pause, Reset, Cart, Eject, Prg, Disk, Pal, Drive, Port, Scheme, Custom, Scale, Warp, Monitor };
+enum class Action { Stop, Key, Release, Active, Pause, Reset, Cart, Eject, Prg, Disk, Pal, Drive, Port, Scheme, Custom, Scale, Warp, Monitor, Roms };
 struct Command {
     Action action;
     int value=0, extra=0;
@@ -27,8 +29,11 @@ struct Snapshot {
     std::string error;
     std::string notice;
     uint64_t notice_revision=0;
+    std::string roms;                 // ROM folder in use (UTF-8)
 };
-struct Options { std::string roms, config, startup; bool cycle=false, silent=false; };
+// roms_explicit: the ROM folder came from the command line and overrides the
+// folder saved in the ini.
+struct Options { std::string roms, config, startup; bool cycle=false, silent=false, roms_explicit=false; };
 class Worker {
 public:
     ~Worker();
@@ -36,6 +41,9 @@ public:
     void post(Command command);
     Snapshot snapshot();
     void join();
+    // Called on the worker thread after each newly published frame. Set it
+    // before start(); it must only hand off to the UI thread.
+    std::function<void()> on_frame;
 private:
     void run(Options options);
     std::mutex mutex_;

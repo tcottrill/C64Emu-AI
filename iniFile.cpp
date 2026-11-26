@@ -88,8 +88,17 @@ void LoadIniFile() {
                 key.erase(key.find_last_not_of(" \t") + 1);
                 value.erase(0, value.find_first_not_of(" \t"));
 
-                // Strip inline comment in value (look for ';' or '#')
-                size_t comment_pos = value.find_first_of(";#");
+                // Strip an inline comment: ';' or '#' at the start of the value
+                // or after whitespace. Inside a value they are data (device
+                // IDs, folder names).
+                size_t comment_pos = std::string::npos;
+                for (size_t i = 0; i < value.size(); ++i) {
+                    if ((value[i] == ';' || value[i] == '#') &&
+                        (i == 0 || value[i - 1] == ' ' || value[i - 1] == '\t')) {
+                        comment_pos = i;
+                        break;
+                    }
+                }
                 // DisplayConfig device IDs contain literal '#' separators.
                 if (section == "main" && key == "starting_monitor_id")
                     comment_pos = value.find(';');
@@ -99,8 +108,8 @@ void LoadIniFile() {
                 // Final trim after comment removal
                 value.erase(value.find_last_not_of(" \t") + 1);
 
-                // Reject key or value if they contain spaces
-                if (key.find(' ') != std::string::npos || value.find(' ') != std::string::npos) {
+                // A key cannot contain spaces. A value can (folder paths do).
+                if (key.find(' ') != std::string::npos) {
                     ini_data[section].push_back({ "", "", line, true }); // treat as invalid
                 }
                 else {

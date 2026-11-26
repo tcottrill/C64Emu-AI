@@ -45,6 +45,9 @@ int main(int argc,char** argv){
     save(unaligned,rotated);
     for(bool pal:{false,true})for(const auto& path:{d64,g64,unaligned}){
         auto sys=std::make_unique<C64System>();
+        // argv[1] is the folder that holds the ROM files themselves.
+        sys->basic_path="basic.901226-01.bin";sys->kernal_path="kernal.901227-02.bin";
+        sys->chargen_path="characters.901225-01.bin";sys->dos1541_path="dos1541";
         if(!sys->init(argv[1]) || sys->bus.drive_mode!=C64Bus::DRIVE_LLE)return 2;
         sys->set_video_standard(pal);sys->set_cpu_cycle_accurate(true);
         if(!sys->mount_d64(path.u8string()))return 2;

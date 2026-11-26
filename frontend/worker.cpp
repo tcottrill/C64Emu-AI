@@ -22,10 +22,19 @@ void Worker::run(Options options) {
     try {
         SetIniFile(options.config.c_str());
         state.scale=std::clamp(get_config_int("Display","Scale",3),1,4);
-        App_SetRomDirectory(options.roms,options.cycle);
         App_SetSilent(options.silent);
-        state.loaded=App_Init();
-        if(!state.loaded) { state.error="Cannot load C64 ROMs. Check the ROM directory (BASIC, KERNAL and characters)."; ++state.error_revision; }
+        // ROM folder: the command line wins, then the folder saved in the ini,
+        // then the default beside the executable.
+        const char* missing_roms="Cannot load the C64 ROMs (BASIC, KERNAL and characters). Use File > Set ROM Folder to choose the folder that contains them.";
+        auto boot=[&](const std::string& folder) {
+            state.roms=folder;
+            App_SetRomDirectory(folder,options.cycle);
+            state.loaded=App_Init();
+            return state.loaded;
+        };
+        const std::string saved=options.roms_explicit ? std::string() : get_config_string(std::string("Paths"),std::string("RomDir"),std::string());
+        if(saved.empty() || !boot(saved)) boot(options.roms);
+        if(!state.loaded) { state.error=missing_roms; ++state.error_revision; }
         auto load=[&](Action action,const std::string& path,bool notify=true) {
             state.notice.clear();
             bool ok=action==Action::Cart ? App_LoadRom(path) : action==Action::Prg ? App_LoadPRG(path) : App_LoadDisk(path);
@@ -73,6 +82,24 @@ void Worker::run(Options options) {
                     set_config_int("main","starting_monitor",c.value);
                     set_config_string("main","starting_monitor_id",c.path.c_str());
                     break;
+                case Action::Roms:
+                    // Without ROMs the machine never started: boot it now from
+                    // the chosen folder. A running machine keeps its ROMs and
+                    // uses the new folder from the next start.
+                    state.notice.clear();
+                    if(state.loaded) {
+                        set_config_string("Paths","RomDir",c.path.c_str());
+                        state.error.clear();
+                        state.notice="ROM folder saved. It will be used the next time the emulator starts.";
+                        ++state.notice_revision;
+                    } else if(boot(c.path)) {
+                        set_config_string("Paths","RomDir",c.path.c_str());
+                        state.error.clear();
+                    } else {
+                        state.error="No C64 ROMs were found in: "+c.path+"\nExpected basic.901226-01.bin, kernal.901227-02.bin and characters.901225-01.bin.";
+                    }
+                    ++state.error_revision;
+                    break;
                 }
             }
             if(stop_) break;
@@ -90,7 +117,8 @@ void Worker::run(Options options) {
             state.frames=App_FrameCount(); state.warp=App_WarpActive();
             state.basic_ready=App_BasicReady();
             state.keyboard_released=App_KeyboardReleased();
-            if(!state.frame || (!state.paused && due)) {
+            const bool new_frame=!state.frame || (!state.paused && due);
+            if(new_frame) {
                 auto frame=std::make_shared<Frame>();
                 if(auto pixels=App_GetDisplayBuffer()) std::copy_n(pixels,frame->pixels.size(),frame->pixels.begin());
                 else {
@@ -101,6 +129,7 @@ void Worker::run(Options options) {
             }
             ++state.revision;
             { std::lock_guard<std::mutex> lock(mutex_); snapshot_=state; }
+            if(new_frame && on_frame) on_frame();
             if(due) deadline=std::max(deadline+std::chrono::microseconds(1000000/App_GetFPS()),std::chrono::steady_clock::now());
             std::unique_lock<std::mutex> lock(mutex_);
             wake_.wait_until(lock,deadline,[&]{return stop_ || !commands_.empty();});

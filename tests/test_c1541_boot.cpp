@@ -5,7 +5,7 @@
 static void run_all() {
     C1541 drive;
     const char* rom = std::getenv("DOS1541_ROM");   // path to dos1541 16KB image
-    if (!rom) { std::printf("SKIP: set DOS1541_ROM to the dos1541 image path\n"); return; }
+    if (!rom) { SKIP_TEST("set DOS1541_ROM to the dos1541 image path"); return; }
     CHECK(drive.load_rom(rom));
     CHECK(drive.rom_loaded());
 

@@ -255,7 +255,20 @@ void EvdevDevice::Classify()
 
 	const int letters = hasEvKey ? CountLetterKeys(keyBits) : 0;
 
-	if (padButtons || (padAxes && hasEvKey && !mouseAxes))
+	// Touchpads, touchscreens and tablets also report ABS_X/ABS_Y plus EV_KEY
+	// (BTN_TOUCH, BTN_TOOL_*), and so do the touchpad nodes of DualShock and
+	// DualSense pads. They are pointers, not sticks: their resting position is
+	// a corner of the pad, which would read as a held diagonal.
+	unsigned long propBits[BitsToLongs(INPUT_PROP_MAX + 1)] = {0};
+	ioctl(m_fd, EVIOCGPROP(sizeof(propBits)), propBits);
+	const bool touchSurface =
+		(hasEvKey && (TestBit(keyBits, BTN_TOUCH) ||
+		              TestBit(keyBits, BTN_TOOL_FINGER) ||
+		              TestBit(keyBits, BTN_TOOL_PEN))) ||
+		TestBit(propBits, INPUT_PROP_POINTER) ||
+		TestBit(propBits, INPUT_PROP_DIRECT);
+
+	if (!touchSurface && (padButtons || (padAxes && hasEvKey && !mouseAxes)))
 		m_kind = EvdevKind::Gamepad;
 	else if (mouseAxes && mouseButtons)
 		m_kind = EvdevKind::Mouse;

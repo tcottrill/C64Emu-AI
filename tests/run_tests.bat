@@ -46,6 +46,7 @@ call :build_run test_cia "tests\test_cia.cpp cia_6526.cpp"
 call :build_run test_cia_serial "tests\test_cia_serial.cpp cia_6526.cpp"
 call :build_run test_disk_surface "tests\test_disk_surface.cpp gcr_disk.cpp"
 call :build_run test_disk_bits "tests\test_disk_bits.cpp gcr_disk.cpp"
+call :build_run test_host_settings "tests\test_host_settings.cpp iniFile.cpp"
 call :build_run test_compatibility "tests\test_compatibility.cpp commodore64.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cia_6526.cpp VICII.cpp sid_6581.cpp cpu_6502.cpp joystick.cpp sys_log.cpp %RESID% xinput.lib winmm.lib"
 
 REM --- VIC-II CPU-visible timing (BA, bad lines, sprite DMA, raster IRQ) vs VICE tables
@@ -119,8 +120,16 @@ if errorlevel 1 (
 )
 echo === Running %~1 ===
 "%EXE%"
-if errorlevel 1 (
-    echo TEST FAILED: %~1
-    set "FAILED=1"
+REM Exit code 77 = the test could not run (missing input file): skipped, not passed.
+if errorlevel 78 goto :test_failed
+if errorlevel 77 (
+    echo TEST SKIPPED: %~1
+    set /a SKIPPED+=1
+    goto :eof
 )
+if errorlevel 1 goto :test_failed
+goto :eof
+:test_failed
+echo TEST FAILED: %~1
+set "FAILED=1"
 goto :eof

@@ -1712,20 +1712,25 @@ void C64System::update_joystick() {
 	// Poll the joystick system
 	poll_joystick();
 
-	// Map joystick 0 (first XInput controller) to C64 joystick port 2
-	// Use left analog stick for directions (d1=negative, d2=positive)
-	if (num_joysticks > 0) {
-		// Left stick Y-axis: d1=up (negative), d2=down (positive)
-		bus.joystick2.set_button(C64Joystick::JOY_UP, joy_up);
-		bus.joystick2.set_button(C64Joystick::JOY_DOWN, joy_down);
-
-		// Left stick X-axis: d1=left (negative), d2=right (positive)
-		bus.joystick2.set_button(C64Joystick::JOY_LEFT, joy_left);
-		bus.joystick2.set_button(C64Joystick::JOY_RIGHT, joy_right);
-
-		// A button for fire
-		bus.joystick2.set_button(C64Joystick::JOY_FIRE, joy_b1);
-	}
+	// Map the first connected controller to C64 joystick port 2, using the
+	// left analog stick for directions (d1=negative, d2=positive).
+	if (num_joysticks <= 0) return;
+	int pad = 0;
+#ifndef _WIN32
+	// The evdev backend keeps a pad in the slot it was first seen in, so after
+	// an unplug slot 0 can be empty while a later slot holds the live pad. An
+	// empty slot has no sticks. (XInput repacks its slots; slot 0 is right.)
+	while (pad < MAX_JOYSTICKS && joy[pad].num_sticks == 0) ++pad;
+	if (pad == MAX_JOYSTICKS) return;
+#endif
+	const JOYSTICK_INFO& j = joy[pad];
+	// Left stick Y-axis: d1=up, d2=down. X-axis: d1=left, d2=right.
+	bus.joystick2.set_button(C64Joystick::JOY_UP, j.stick[0].axis[1].d1);
+	bus.joystick2.set_button(C64Joystick::JOY_DOWN, j.stick[0].axis[1].d2);
+	bus.joystick2.set_button(C64Joystick::JOY_LEFT, j.stick[0].axis[0].d1);
+	bus.joystick2.set_button(C64Joystick::JOY_RIGHT, j.stick[0].axis[0].d2);
+	// A button for fire
+	bus.joystick2.set_button(C64Joystick::JOY_FIRE, j.button[0].b);
 }
 
 bool C64System::load_prg(const std::string& path, bool autorun) {

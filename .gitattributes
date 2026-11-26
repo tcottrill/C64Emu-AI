@@ -1,2 +1,9 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# cmd.exe needs CRLF: with LF endings `call :label` resumes at the wrong offset.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+# Shell and Python scripts run on Linux and need LF.
+*.sh text eol=lf
+*.py text eol=lf

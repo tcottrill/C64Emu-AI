@@ -15,11 +15,14 @@
 #include <thread>
 #include <chrono>
 #include <cstdio>
+#include <algorithm>
+#include <vector>
 
 static std::string rom_directory;
 static bool force_cycle = false;
 static uint64_t frame_count = 0;
 static bool silent_audio = false;
+static int g_audio_rate = 44100;   // rate the mixer actually runs at
 void App_SetSilent(bool silent) { silent_audio = silent; }
 void App_SetRomDirectory(const std::string& path, bool cycle) { rom_directory = path; force_cycle = cycle; }
 uint64_t App_FrameCount() { return frame_count; }
@@ -127,12 +130,21 @@ static void ReinitAudioForVideoStandard()
 		return;
 	}
 
+	// The backend may grant a different rate than requested (ALSA commonly
+	// gives 48000). The stream buffer is sized from the granted rate, so the
+	// core has to generate samples at that rate too.
+	g_audio_rate = AUDIO_SAMPLE_RATE;
+#ifdef C64_WX
+	if (mixer_get_output_rate() > 0) g_audio_rate = mixer_get_output_rate();
+#endif
+	if (g_c64) g_c64->bus.init_audio(g_audio_rate, g_video_fps);
+
 	// 4. Start new stream
 	stream_start(0, 0, 16, g_video_fps, false);
 	g_sid_stream_id = 0;
 	g_audio_inited = true;
 
-	LOG_INFO("ReinitAudio: Complete at %d Hz", AUDIO_SAMPLE_RATE);
+	LOG_INFO("ReinitAudio: Complete at %d Hz", g_audio_rate);
 }
 
 // =============================================================================
@@ -839,7 +851,17 @@ void App_Update() {
 		// Push only the final frame's audio buffer (it is cleared each frame), so
 		// the mixer gets one buffer per display frame -> fast-forwarded audio.
 		if (g_audio_inited && g_sid_stream_id >= 0 && !g_c64->bus.audio_buffer.empty()) {
-			stream_update(g_sid_stream_id, g_c64->bus.audio_buffer.data());
+			// stream_update takes no length: it always copies one frame of
+			// g_audio_rate / fps samples. The core produces a sample more or
+			// less than that from frame to frame, so hand over a buffer of
+			// exactly that length, holding the last sample to fill a short one.
+			const auto& produced = g_c64->bus.audio_buffer;
+			static std::vector<short> frame;
+			frame.resize((size_t)(g_audio_rate / g_video_fps));
+			const size_t n = std::min(frame.size(), produced.size());
+			std::copy_n(produced.begin(), n, frame.begin());
+			std::fill(frame.begin() + n, frame.end(), produced[n - 1]);
+			stream_update(g_sid_stream_id, frame.data());
 		}
 	}
 

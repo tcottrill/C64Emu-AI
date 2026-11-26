@@ -6,12 +6,17 @@
 #include <wx/aboutdlg.h>
 #include <wx/iconbndl.h>
 #include <wx/mstream.h>
+#include <wx/graphics.h>
+#include <wx/dirdlg.h>
+#include <atomic>
+#include <memory>
 #include "c64_icon.h"
 #include "worker.h"
 #include "sys_log.h"
 #include "iniFile.h"
 #ifdef __WXMSW__
 #include "host/window/monitor_select.h"
+#include <mmsystem.h>
 #endif
 #include <filesystem>
 #include <fstream>
@@ -22,7 +27,7 @@
 using namespace frontend;
 namespace {
 enum { Cart=wxID_HIGHEST+1,Eject,Prg,Disk,Reset,Pause,Shot,Pal,Ntsc,Lle,Hle,
-       Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp };
+       Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp,RomDir };
 Options options;
 std::string smoke_output;
 int result_code=0;
@@ -34,8 +39,29 @@ std::string starting_monitor_id, monitor_id_override;
 #endif
 
 // wx portable key symbols -> persisted Windows-compatible application IDs.
+#ifdef __WXGTK__
+// Physical key position (Linux evdev scancode) -> the Windows VK that key has
+// on a US keyboard. The C64 matrix is positional, so the main typing block is
+// mapped by position: a layout-dependent character (AZERTY '&' on the 1 key,
+// UK '#') must never be mistaken for a VK with the same number.
+int positional_vk(int scancode) {
+    static const unsigned char row_digits[]={'1','2','3','4','5','6','7','8','9','0',189,187};
+    static const unsigned char row_q[]={'Q','W','E','R','T','Y','U','I','O','P',219,221};
+    static const unsigned char row_a[]={'A','S','D','F','G','H','J','K','L',186,222,192};
+    static const unsigned char row_z[]={220,'Z','X','C','V','B','N','M',188,190,191};
+    if(scancode>=2&&scancode<=13)return row_digits[scancode-2];
+    if(scancode>=16&&scancode<=27)return row_q[scancode-16];
+    if(scancode>=30&&scancode<=41)return row_a[scancode-30];
+    if(scancode>=43&&scancode<=53)return row_z[scancode-43];
+    return 0;
+}
+#endif
 int key_id(const wxKeyEvent& event) {
     int k=event.GetKeyCode();
+#ifdef __WXGTK__
+    // GTK reports the X11/Wayland hardware keycode, which is evdev + 8.
+    if(int vk=positional_vk(int(event.GetRawKeyFlags())-8))return vk;
+#endif
     if(k>=WXK_F1 && k<=WXK_F24) return 112+k-WXK_F1;
     if(k>=WXK_NUMPAD0 && k<=WXK_NUMPAD9) return 96+k-WXK_NUMPAD0;
     switch(k) {
@@ -57,7 +83,22 @@ int key_id(const wxKeyEvent& event) {
 #else
         return event.GetRawKeyCode()==0xffea || event.GetRawKeyCode()==0xfe03 ? 165 : 164;
 #endif
-    case WXK_RETURN: return 13; case WXK_NUMPAD_ENTER: return 108;
+    case WXK_NUMPAD_ENTER: return 108;
+    default: break;
+    }
+#ifdef __WXMSW__
+    // For character keys wx reports the character of the active layout, while
+    // Windows also hands us the layout-independent virtual key: use that. It
+    // keeps every key binding persisted by the Raw Input frontend valid. Named
+    // keys (numpad, navigation, function) keep the portable mapping below so
+    // the numpad works the same with NumLock on or off.
+    // WXK_NONE is what wx reports for letters of non-Latin layouts.
+    const bool character_key=k==WXK_NONE||(k>=33&&k<256&&k!=WXK_DELETE);
+    if(character_key&&event.GetRawKeyCode()>0&&event.GetRawKeyCode()<256)
+        return int(event.GetRawKeyCode());
+#endif
+    switch(k) {
+    case WXK_RETURN: return 13;
     case WXK_BACK: return 8; case WXK_TAB: return 9; case WXK_ESCAPE: return 27;
     case WXK_SPACE: return 32; case WXK_PAGEUP: return 33; case WXK_PAGEDOWN: return 34;
     case WXK_END: return 35; case WXK_HOME: return 36;
@@ -80,11 +121,9 @@ int key_id(const wxKeyEvent& event) {
     case '\\': case '|': return 220; case ']': case '}': return 221;
     case '\'': case '"': return 222;
     default:
-        if(k>=33 && k<=90)return k;
-#ifdef __WXMSW__
-        // Preserve all existing persisted VK bindings from Raw Input.
-        if(event.GetRawKeyCode()>0&&event.GetRawKeyCode()<256)return int(event.GetRawKeyCode());
-#endif
+        // Only letters and digits share their number with a VK. Codes 33-47
+        // are punctuation characters here but navigation keys as VKs.
+        if((k>='0'&&k<='9')||(k>='A'&&k<='Z'))return k;
         return 0;
     }
 }
@@ -113,6 +152,11 @@ class MainFrame final:public wxFrame {
     bool captured_=false;
     bool parity_ok_=true;
     int restore_size_ticks_=0;
+    std::atomic<bool> present_pending_{false};
+    // Native-size bitmap of the frame last painted; rebuilt only for a new frame.
+    wxBitmap frame_bitmap_;
+    std::shared_ptr<const Frame> bitmap_frame_;
+    bool bitmap_pal_=false;
 #ifdef __WXMSW__
     std::map<int,monsel::MonitorDesc> monitor_items_;
     wxMenu* monitor_menu_=nullptr;
@@ -126,6 +170,7 @@ public:
         auto file=new wxMenu;
         file->Append(Cart,"Load &Cart..."); file->Append(Eject,"&Eject Cart");
         file->Append(Prg,"Load &PRG..."); file->Append(Disk,"Load &Disk...");
+        file->AppendSeparator(); file->Append(RomDir,"Set R&OM Folder...");
         file->AppendSeparator(); file->Append(Reset,"&Reset");
         file->AppendCheckItem(Pause,"&Pause"); file->Append(Shot,"Save &Screenshot...");
         file->AppendSeparator(); file->Append(wxID_EXIT,"E&xit"); bar->Append(file,"&File");
@@ -185,7 +230,20 @@ public:
             if(e.CanVeto())e.Veto();
         });
         Bind(wxEVT_TIMER,&MainFrame::tick,this);
+        // The worker announces each finished frame, so presentation follows the
+        // emulation clock. The timer only drives menus, status and dialogs.
+        worker_.on_frame=[this]{
+            if(!present_pending_.exchange(true))CallAfter([this]{present_pending_=false;present();});
+        };
         worker_.start(options); timer_.Start(16); Show(); canvas_->SetFocus();
+    }
+    ~MainFrame() override { worker_.post({Action::Stop}); worker_.join(); }
+    void present() {
+        if(closing_||state_.done)return;
+        auto latest=worker_.snapshot();
+        if(latest.done)return;              // tick() owns shutdown handling
+        state_=std::move(latest);
+        canvas_->Refresh(false);
     }
     void size_window(int scale,bool pal) {
         const wxSize desired(int(384*(pal?.9375:.75)*scale),(pal?262:246)*scale);
@@ -272,14 +330,27 @@ public:
     void paint() {
         wxAutoBufferedPaintDC dc(canvas_);dc.SetBackground(*wxBLACK_BRUSH);dc.Clear();
         if(!state_.frame)return;
-        auto image=image_of(*state_.frame,state_.pal);
+        if(bitmap_frame_!=state_.frame||bitmap_pal_!=state_.pal||!frame_bitmap_.IsOk()) {
+            frame_bitmap_=wxBitmap(image_of(*state_.frame,state_.pal));
+            bitmap_frame_=state_.frame;bitmap_pal_=state_.pal;
+        }
         wxSize size=canvas_->GetClientSize(); int w=size.x,h=size.y;
         if(w<1||h<1)return;
         if(IsFullScreen()) {
             double aspect=4.0/3.0*(state_.pal?0.9375:0.75)*(state_.pal?1.0:262.0/246.0);
             if(double(w)/h>=aspect){h=int(h*.98);w=int(h*aspect);}else{w=int(w*.98);h=int(w/aspect);}
         }
-        dc.DrawBitmap(wxBitmap(image.Scale(std::max(1,w),std::max(1,h),wxIMAGE_QUALITY_BILINEAR)),(size.x-w)/2,(size.y-h)/2);
+        w=std::max(1,w);h=std::max(1,h);
+        // Let the platform renderer stretch the native-size bitmap. Resampling
+        // the image in software on every paint stalls the UI thread at
+        // fullscreen sizes.
+        if(std::unique_ptr<wxGraphicsContext> gc{wxGraphicsContext::CreateFromUnknownDC(dc)}) {
+            gc->SetInterpolationQuality(wxINTERPOLATION_GOOD);
+            gc->DrawBitmap(frame_bitmap_,(size.x-w)/2,(size.y-h)/2,w,h);
+        } else {
+            wxMemoryDC source(frame_bitmap_);
+            dc.StretchBlit((size.x-w)/2,(size.y-h)/2,w,h,&source,0,0,frame_bitmap_.GetWidth(),frame_bitmap_.GetHeight());
+        }
     }
     void begin_modal(){modal_=true;release();worker_.post({Action::Active,0});}
     void end_modal(){modal_=false;worker_.post({Action::Active,IsActive()});canvas_->SetFocus();}
@@ -309,6 +380,12 @@ public:
         }
 #endif
         if(id==Custom){custom_keys();return;}
+        if(id==RomDir) {
+            begin_modal();
+            wxDirDialog dialog(this,"Select the folder containing the C64 ROM files",wxString::FromUTF8(state_.roms),wxDD_DEFAULT_STYLE|wxDD_DIR_MUST_EXIST);
+            if(dialog.ShowModal()==wxID_OK){Command c{Action::Roms};c.path=dialog.GetPath().ToUTF8().data();worker_.post(c);}
+            end_modal();return;
+        }
         if(id==Cart||id==Prg||id==Disk||id==Shot) {
             begin_modal();bool save=id==Shot;
             wxString filter=id==Cart?"Cartridges (*.crt;*.bin)|*.crt;*.bin|All files|*":id==Prg?"Programs (*.prg)|*.prg|All files|*":id==Disk?"Disk images (*.d64;*.g64)|*.d64;*.g64|All files|*":"PNG image (*.png)|*.png";
@@ -391,7 +468,7 @@ public:
         options.roms=(data+"/roms/").ToUTF8().data();
         std::string explicit_data;
         for(int i=1;i<argc;++i){wxString arg=argv[i];auto next=[&](){return i+1<argc?std::string(wxString(argv[++i]).ToUTF8()):std::string();};
-            if(arg=="--rom-dir")options.roms=next();else if(arg=="--data-dir")explicit_data=next();else if(arg=="--config")options.config=next();
+            if(arg=="--rom-dir"){options.roms=next();options.roms_explicit=true;}else if(arg=="--data-dir")explicit_data=next();else if(arg=="--config")options.config=next();
 #ifdef __WXMSW__
             else if(arg=="--monitor"||arg=="-monitor"){wxString value=wxString::FromUTF8(next());long number=0;if(!value.ToLong(&number)||number<1||number>32767){wxMessageBox("Monitor must be a positive number.","C64 Emulator");return false;}monitor_override=int(number);monitor_id_override.clear();}
             else if(arg=="--monitor-id"||arg=="-monitorid")monitor_id_override=next();
@@ -418,10 +495,21 @@ public:
         starting_monitor_id=monitor_override?"":get_config_string(std::string("main"),std::string("starting_monitor_id"),std::string());
         if(!monitor_id_override.empty())starting_monitor_id=monitor_id_override;
 #endif
-        LogOpen("c64Emu.log");if(!smoke_output.empty())Log::setLevel(Log::Level::Error);new MainFrame;return true;
+        LogOpen("c64Emu.log");if(!smoke_output.empty())Log::setLevel(Log::Level::Error);
+#ifdef __WXMSW__
+        // Timers and thread waits otherwise run on the 15.6 ms system tick,
+        // which cannot pace 50/60 Hz frames evenly.
+        timeBeginPeriod(1);
+#endif
+        new MainFrame;return true;
     }
     int OnRun() override {wxApp::OnRun();return result_code;}
-    int OnExit() override {LogClose();return 0;}
+    int OnExit() override {
+#ifdef __WXMSW__
+        timeEndPeriod(1);
+#endif
+        LogClose();return 0;
+    }
 };
 }
 wxIMPLEMENT_APP(App);
