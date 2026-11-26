@@ -14,6 +14,7 @@
 #include "rawinput.h"
 #include "FrameLimiter.h"
 #include "c64_emu.h"
+#include "host/window/monitor_select.h"
 #include "iniFile.h"
 #include "glad.h"
 
@@ -1129,8 +1130,11 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow) {
 
 	int windowWidth = windowRect.right - windowRect.left;
 	int windowHeight = windowRect.bottom - windowRect.top;
-	int posX = (GetSystemMetrics(SM_CXSCREEN) - windowWidth) / 2;
-	int posY = (GetSystemMetrics(SM_CYSCREEN) - windowHeight) / 2;
+    const auto monitor = monsel::Select(get_config_int("main", "starting_monitor", 1),
+        get_config_string(std::string("main"), std::string("starting_monitor_id"), std::string()));
+    const RECT position = monsel::CenterInWorkArea(windowWidth, windowHeight, monitor);
+    int posX = position.left;
+    int posY = position.top;
 
 	g_hWnd = CreateWindowW(szWindowClass, g_WindowTitleBase.c_str(), WS_OVERLAPPEDWINDOW,
 		posX, posY, windowWidth, windowHeight, nullptr, nullptr, hInstance, nullptr);

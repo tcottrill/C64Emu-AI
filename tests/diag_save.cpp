@@ -28,6 +28,29 @@ static int count_seq(const std::vector<uint8_t>& v, const char* s, int len) {
     return c;
 }
 
+static bool saved_payload_matches(const std::string& path) {
+    GCRDisk disk;
+    if (!disk.mount_d64(path)) return false;
+    uint8_t dir[256], data[256];
+    int track=18,sector=1;
+    for(int links=0;track && links<683;++links) {
+        if(track>35 || sector>=GCRDisk::sectors_per_track(track) || !disk.read_sector(track,sector,dir))return false;
+        for(int entry=0;entry<8;++entry) {
+            const int off=entry*32;
+            bool name=dir[off+2]==0x82;
+            for(int i=0;i<16;++i)name &= dir[off+5+i]==(i<4?(uint8_t)"TEST"[i]:0xa0);
+            if(!name)continue;
+            int dt=dir[off+3],ds=dir[off+4];
+            if(dt<1 || dt>35 || ds>=GCRDisk::sectors_per_track(dt) || !disk.read_sector(dt,ds,data))return false;
+            if(data[0]!=0 || data[1]!=19 || data[2]!=0 || data[3]!=0x20)return false;
+            for(int i=0;i<16;++i)if(data[4+i]!=0xaa)return false;
+            return true;
+        }
+        track=dir[0];sector=dir[1];
+    }
+    return false;
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::string base = (argc > 1) ? argv[1] : "x64/Release";
@@ -45,6 +68,7 @@ int main(int argc, char** argv) {
 
     if (!sys.init(base)) { std::printf("init failed\n"); return 2; }
     sys.set_video_standard(false);
+    if (argc > 3 && std::string(argv[3]) == "cycle") sys.set_cpu_cycle_accurate(true);
     if (sys.bus.drive_mode != C64Bus::DRIVE_LLE) { std::printf("LLE not active\n"); return 2; }
     if (!sys.mount_d64(tmp)) { std::printf("mount failed\n"); return 2; }
     for (int i = 0; i < 240; ++i) sys.run_frame();
@@ -89,7 +113,9 @@ int main(int argc, char** argv) {
     int aablk = count_seq(read_file(tmp), "\xAA\xAA\xAA\xAA\xAA\xAA\xAA\xAA", 8);
     std::printf("\"TEST\" in image: before=%d after=%d ; $AA-block present=%s\n",
         before, after, aablk > 0 ? "yes" : "no");
-    bool ok = (after > before) && (aablk > 0);
+    const bool payload_ok=saved_payload_matches(tmp);
+    std::printf("Directory entry, load address and all 16 saved bytes: %s\n",payload_ok?"match":"FAIL");
+    bool ok = !(sys.bus.ram[0xFE]&1) && (after > before) && payload_ok;
     std::printf(ok ? "RESULT: SAVE round-trip OK\n" : "RESULT: FAIL - file not written\n");
     std::remove(tmp.c_str());
     return ok ? 0 : 1;

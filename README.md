@@ -1,6 +1,8 @@
 # Commodore 64 Emulator
 
-A Windows-based Commodore 64 emulator with full VIC-II video, SID audio synthesis, CIA timer/keyboard emulation, and 1541 disk drive support.
+A Commodore 64 emulator with a shared wxWidgets GUI for Windows and Linux, full VIC-II video, SID audio synthesis, CIA timer/keyboard emulation, and 1541 disk drive support.
+
+The shared frontend is built with CMake. See [Windows/Linux build, run and verification instructions](docs/wxwidgets-port.md). The original Windows project remains available during migration; historical instructions below describe that frontend.
 
 ## AI-Generated Project
 

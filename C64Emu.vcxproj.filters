@@ -138,6 +138,9 @@
     <ClInclude Include="iec_bus.h">
       <Filter>Source Files\Emu</Filter>
     </ClInclude>
+    <ClInclude Include="resid16\wave.h">
+      <Filter>Source Files\Emu</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <Image Include="c64_emulator.ico">
@@ -165,5 +168,9 @@
     <ResourceCompile Include="C64Emu.rc">
       <Filter>Resource Files</Filter>
     </ResourceCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="host\window\monitor_select.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="host\window\monitor_select.cpp"><Filter>Source Files\System</Filter></ClCompile>
   </ItemGroup>
 </Project>

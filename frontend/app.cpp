@@ -1,0 +1,427 @@
+#include <wx/wx.h>
+#include <wx/dcbuffer.h>
+#include <wx/stdpaths.h>
+#include <wx/filename.h>
+#include <wx/filedlg.h>
+#include <wx/aboutdlg.h>
+#include <wx/iconbndl.h>
+#include <wx/mstream.h>
+#include "c64_icon.h"
+#include "worker.h"
+#include "sys_log.h"
+#include "iniFile.h"
+#ifdef __WXMSW__
+#include "host/window/monitor_select.h"
+#endif
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <map>
+#include <algorithm>
+
+using namespace frontend;
+namespace {
+enum { Cart=wxID_HIGHEST+1,Eject,Prg,Disk,Reset,Pause,Shot,Pal,Ntsc,Lle,Hle,
+       Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp };
+Options options;
+std::string smoke_output;
+int result_code=0;
+int initial_scale=3;
+bool initial_pal=false;
+#ifdef __WXMSW__
+int starting_monitor=1, monitor_override=0;
+std::string starting_monitor_id, monitor_id_override;
+#endif
+
+// wx portable key symbols -> persisted Windows-compatible application IDs.
+int key_id(const wxKeyEvent& event) {
+    int k=event.GetKeyCode();
+    if(k>=WXK_F1 && k<=WXK_F24) return 112+k-WXK_F1;
+    if(k>=WXK_NUMPAD0 && k<=WXK_NUMPAD9) return 96+k-WXK_NUMPAD0;
+    switch(k) {
+    case WXK_SHIFT:
+#ifdef __WXMSW__
+        return (event.GetRawKeyFlags() & 0x00ff0000)==0x00360000 ? 161 : 160;
+#else
+        return event.GetRawKeyCode()==0xffe2 ? 161 : 160;
+#endif
+    case WXK_CONTROL:
+#ifdef __WXMSW__
+        return (event.GetRawKeyFlags() & 0x01000000) ? 163 : 162;
+#else
+        return event.GetRawKeyCode()==0xffe4 ? 163 : 162;
+#endif
+    case WXK_ALT:
+#ifdef __WXMSW__
+        return (event.GetRawKeyFlags() & 0x01000000) ? 165 : 164;
+#else
+        return event.GetRawKeyCode()==0xffea || event.GetRawKeyCode()==0xfe03 ? 165 : 164;
+#endif
+    case WXK_RETURN: return 13; case WXK_NUMPAD_ENTER: return 108;
+    case WXK_BACK: return 8; case WXK_TAB: return 9; case WXK_ESCAPE: return 27;
+    case WXK_SPACE: return 32; case WXK_PAGEUP: return 33; case WXK_PAGEDOWN: return 34;
+    case WXK_END: return 35; case WXK_HOME: return 36;
+    case WXK_LEFT: return 37; case WXK_UP: return 38; case WXK_RIGHT: return 39; case WXK_DOWN: return 40;
+    case WXK_INSERT: return 45; case WXK_DELETE: return 46;
+    case WXK_PAUSE: return 19; case WXK_CAPITAL: return 20;
+    case WXK_NUMLOCK: return 144; case WXK_SCROLL: return 145;
+    case WXK_WINDOWS_LEFT: return 91; case WXK_WINDOWS_RIGHT: return 92; case WXK_WINDOWS_MENU: return 93;
+    case WXK_SNAPSHOT: return 44;
+    case WXK_NUMPAD_MULTIPLY: return 106; case WXK_NUMPAD_ADD: return 107;
+    case WXK_NUMPAD_SUBTRACT: return 109; case WXK_NUMPAD_DIVIDE: return 111;
+    case WXK_NUMPAD_DECIMAL: case WXK_NUMPAD_DELETE: return 110;
+    case WXK_NUMPAD_INSERT: return 96; case WXK_NUMPAD_END: return 97; case WXK_NUMPAD_DOWN: return 98;
+    case WXK_NUMPAD_PAGEDOWN: return 99; case WXK_NUMPAD_LEFT: return 100; case WXK_NUMPAD_BEGIN: return 101;
+    case WXK_NUMPAD_RIGHT: return 102; case WXK_NUMPAD_HOME: return 103; case WXK_NUMPAD_UP: return 104; case WXK_NUMPAD_PAGEUP: return 105;
+    case ';': case ':': return 186; case '=': case '+': return 187;
+    case ',': case '<': return 188; case '-': case '_': return 189;
+    case '.': case '>': return 190; case '/': case '?': return 191;
+    case '`': case '~': return 192; case '[': case '{': return 219;
+    case '\\': case '|': return 220; case ']': case '}': return 221;
+    case '\'': case '"': return 222;
+    default:
+        if(k>=33 && k<=90)return k;
+#ifdef __WXMSW__
+        // Preserve all existing persisted VK bindings from Raw Input.
+        if(event.GetRawKeyCode()>0&&event.GetRawKeyCode()<256)return int(event.GetRawKeyCode());
+#endif
+        return 0;
+    }
+}
+wxImage image_of(const Frame& frame,bool pal) {
+    int crop=pal ? 0 : 8, height=262-2*crop;
+    wxImage image(384,height);
+    auto out=image.GetData();
+    for(int y=0;y<height;++y) for(int x=0;x<384;++x) {
+        uint32_t p=frame.pixels[(y+crop)*384+x];
+        *out++=(p>>16)&255; *out++=(p>>8)&255; *out++=p&255;
+    }
+    return image;
+}
+class MainFrame final:public wxFrame {
+    Worker worker_;
+    Snapshot state_;
+    wxPanel* canvas_=nullptr;
+    wxTimer timer_{this};
+    std::set<int> held_;
+    bool closing_=false, manual_pause_=false, modal_=false;
+    int scale_=0, smoke_stage_=0, smoke_ticks_=0;
+    bool sized_pal_=false;
+    uint64_t paused_frames_=0;
+    uint64_t shown_error_=0;
+    uint64_t shown_notice_=0;
+    bool captured_=false;
+    bool parity_ok_=true;
+    int restore_size_ticks_=0;
+#ifdef __WXMSW__
+    std::map<int,monsel::MonitorDesc> monitor_items_;
+    wxMenu* monitor_menu_=nullptr;
+    monsel::MonitorDesc selected_monitor_;
+#endif
+public:
+    MainFrame():wxFrame(nullptr,wxID_ANY,"Commodore 64 Emulator") {
+        wxMemoryInputStream icon_stream(c64_icon,sizeof(c64_icon));
+        SetIcons(wxIconBundle(icon_stream,wxBITMAP_TYPE_ICO));
+        auto bar=new wxMenuBar;
+        auto file=new wxMenu;
+        file->Append(Cart,"Load &Cart..."); file->Append(Eject,"&Eject Cart");
+        file->Append(Prg,"Load &PRG..."); file->Append(Disk,"Load &Disk...");
+        file->AppendSeparator(); file->Append(Reset,"&Reset");
+        file->AppendCheckItem(Pause,"&Pause"); file->Append(Shot,"Save &Screenshot...");
+        file->AppendSeparator(); file->Append(wxID_EXIT,"E&xit"); bar->Append(file,"&File");
+        auto settings=new wxMenu;
+        settings->AppendRadioItem(Ntsc,"&NTSC Video"); settings->AppendRadioItem(Pal,"&PAL Video");
+        auto drive=new wxMenu; drive->AppendRadioItem(Lle,"&Low-level (1541)"); drive->AppendRadioItem(Hle,"&High-level (HLE)");
+        settings->AppendSubMenu(drive,"&Drive");
+        auto scale=new wxMenu; for(int i=0;i<4;++i) scale->AppendRadioItem(Scale1+i,wxString::Format("%dx",i+1));
+        settings->AppendSubMenu(scale,"&Scale");
+        auto port=new wxMenu; port->AppendRadioItem(Port1,"Port &1"); port->AppendRadioItem(Port2,"Port &2");
+        settings->AppendSubMenu(port,"Joystick &Port");
+        auto keys=new wxMenu; keys->AppendRadioItem(Arrows,"&Arrows + RCtrl"); keys->AppendRadioItem(Wasd,"&WASD + Space");
+        keys->AppendRadioItem(Numpad,"&Numpad"); keys->AppendRadioItem(Custom,"&Custom..."); settings->AppendSubMenu(keys,"Joystick &Keys");
+        settings->Append(Fullscreen,"Toggle &Fullscreen\tAlt+Enter"); settings->Append(Warp,"Toggle &Warp\tF11");
+#ifdef __WXMSW__
+        monitor_menu_=new wxMenu;
+        settings->AppendSubMenu(monitor_menu_,"Startup &Monitor");
+        selected_monitor_=monsel::Select(starting_monitor,starting_monitor_id);
+        refresh_monitors();
+#endif
+        bar->Append(settings,"&Settings");
+        auto help=new wxMenu; help->Append(wxID_ABOUT,"&About..."); bar->Append(help,"&Help"); SetMenuBar(bar);
+        wxAcceleratorEntry shortcuts[4];
+        shortcuts[0].Set(wxACCEL_ALT,'/',wxID_ABOUT);
+        shortcuts[1].Set(wxACCEL_ALT|wxACCEL_SHIFT,'/',wxID_ABOUT);
+        shortcuts[2].Set(wxACCEL_ALT,WXK_RETURN,Fullscreen);
+        shortcuts[3].Set(wxACCEL_NORMAL,WXK_F11,Warp);
+        SetAcceleratorTable(wxAcceleratorTable(4,shortcuts));
+        CreateStatusBar();
+        // Emulator keys must bypass dialog navigation (notably Return/Tab).
+        canvas_=new wxPanel(this,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxWANTS_CHARS);
+        canvas_->SetBackgroundStyle(wxBG_STYLE_PAINT);
+        auto sizer=new wxBoxSizer(wxVERTICAL); sizer->Add(canvas_,1,wxEXPAND); SetSizer(sizer);
+        size_window(initial_scale,initial_pal);
+#ifdef __WXMSW__
+        center_on(selected_monitor_);
+#else
+        Centre();
+#endif
+        canvas_->Bind(wxEVT_PAINT,[this](wxPaintEvent&){paint();});
+        canvas_->Bind(wxEVT_SIZE,[this](wxSizeEvent& e){update_mouse_clip();canvas_->Refresh(false);e.Skip();});
+        for(auto event:{wxEVT_LEFT_DOWN,wxEVT_RIGHT_DOWN,wxEVT_MIDDLE_DOWN,wxEVT_AUX1_DOWN,wxEVT_AUX2_DOWN})
+            canvas_->Bind(event,[this](wxMouseEvent&){capture_mouse();});
+        canvas_->Bind(wxEVT_MOUSE_CAPTURE_LOST,[this](wxMouseCaptureLostEvent&){release();});
+        Bind(wxEVT_MOVE,[this](wxMoveEvent& e){update_mouse_clip();e.Skip();});
+        canvas_->Bind(wxEVT_KEY_DOWN,[this](wxKeyEvent& e){key(e,true);});
+        canvas_->Bind(wxEVT_KEY_UP,[this](wxKeyEvent& e){key(e,false);});
+        canvas_->Bind(wxEVT_KILL_FOCUS,[this](wxFocusEvent& e){release();e.Skip();});
+        Bind(wxEVT_ACTIVATE,[this](wxActivateEvent& e){release(); if(smoke_output.empty())worker_.post({Action::Active,e.GetActive()&&!modal_&&!IsIconized()});e.Skip();});
+        Bind(wxEVT_ICONIZE,[this](wxIconizeEvent& e){release();worker_.post({Action::Active,!e.IsIconized()&&IsActive()&&!modal_});e.Skip();});
+        Bind(wxEVT_MENU_OPEN,[this](wxMenuEvent& e){release();worker_.post({Action::Active,0});e.Skip();});
+        Bind(wxEVT_MENU_CLOSE,[this](wxMenuEvent& e){if(!modal_)worker_.post({Action::Active,IsActive()});e.Skip();});
+        Bind(wxEVT_MENU,&MainFrame::menu,this);
+        Bind(wxEVT_CLOSE_WINDOW,[this](wxCloseEvent& e){
+            if(state_.done) {worker_.join();Destroy();return;}
+            closing_=true; release(); worker_.post({Action::Stop});
+            if(e.CanVeto())e.Veto();
+        });
+        Bind(wxEVT_TIMER,&MainFrame::tick,this);
+        worker_.start(options); timer_.Start(16); Show(); canvas_->SetFocus();
+    }
+    void size_window(int scale,bool pal) {
+        const wxSize desired(int(384*(pal?.9375:.75)*scale),(pal?262:246)*scale);
+        // wxFrame's client size already excludes its status/menu bars.
+        SetClientSize(desired);
+    }
+    void update_mouse_clip() {
+#ifdef __WXMSW__
+        if(captured_&&canvas_){const auto p=canvas_->ClientToScreen(wxPoint(0,0));const auto s=canvas_->GetClientSize();RECT r{p.x,p.y,p.x+s.x,p.y+s.y};ClipCursor(&r);}
+#endif
+    }
+    void capture_mouse() {
+        canvas_->SetFocus();captured_=true;
+#ifndef __WXMSW__
+        if(!canvas_->HasCapture())canvas_->CaptureMouse();
+#endif
+        update_mouse_clip();canvas_->SetCursor(wxCursor(wxCURSOR_BLANK));
+        SetTitle("Commodore 64 Emulator - Mouse Captured (F10 to release)");
+    }
+    void release() {
+        held_.clear();worker_.post({Action::Release});
+#ifdef __WXMSW__
+        if(captured_)ClipCursor(nullptr);
+#endif
+        captured_=false;if(canvas_->HasCapture())canvas_->ReleaseMouse();canvas_->SetCursor(wxNullCursor);
+        SetTitle("Commodore 64 Emulator");
+    }
+#ifdef __WXMSW__
+    void center_on(const monsel::MonitorDesc& monitor) {
+        RECT r=monsel::CenterInWorkArea(GetSize().x,GetSize().y,monitor);
+        SetWindowPos((HWND)GetHandle(),nullptr,r.left,r.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+    }
+    void refresh_monitors() {
+        for(const auto& item:monitor_items_)monitor_menu_->Destroy(item.first);
+        monitor_items_.clear();
+        for(const auto& monitor:monsel::Enumerate()){
+            int id=wxWindow::NewControlId();monitor_items_[id]=monitor;
+            wxString label=wxString::Format("%d%s",monitor.number,monitor.primary?" (primary)":"");
+            if(!monitor.friendlyName.empty())label+=" - "+wxString::FromUTF8(monitor.friendlyName);
+            monitor_menu_->AppendRadioItem(id,label);
+            if(monitor.handle==selected_monitor_.handle)monitor_menu_->Check(id,true);
+        }
+    }
+    WXLRESULT MSWWindowProc(WXUINT message,WXWPARAM wParam,WXLPARAM lParam) override {
+        if(message==WM_SYSCOMMAND){
+            auto command=wParam&0xfff0;
+            if(command==SC_KEYMENU&&lParam==0)return 0;
+            if((command==SC_SCREENSAVE||command==SC_MONITORPOWER)&&!closing_&&!IsIconized())return 0;
+        }
+        if((message==WM_SYSKEYDOWN||message==WM_KEYDOWN)&&wParam==VK_F10&&canvas_){release();return 0;}
+        if(message==WM_DISPLAYCHANGE&&monitor_menu_)CallAfter([this]{
+            if(closing_)return;
+            selected_monitor_=monsel::Select(starting_monitor,starting_monitor_id);refresh_monitors();
+            RECT r{};GetWindowRect((HWND)GetHandle(),&r);
+            if(!monsel::IsRectVisible(r)){if(IsFullScreen())ShowFullScreen(false);center_on(monsel::Primary());}
+            update_mouse_clip();
+        });
+        return wxFrame::MSWWindowProc(message,wParam,lParam);
+    }
+#endif
+    void key(wxKeyEvent& e,bool down) {
+        int k=key_id(e);
+        if(e.AltDown()&&(e.GetKeyCode()=='/'||e.GetKeyCode()=='?')){if(down&&!e.IsAutoRepeat())show_about();return;}
+        if(k==121) {if(down)release();return;}
+        if(k==122) {if(down&&!e.IsAutoRepeat())worker_.post({Action::Warp});return;}
+        if(k==13&&e.AltDown()) {if(down&&!e.IsAutoRepeat())toggle_fullscreen();return;}
+        if(!k||modal_||closing_)return;
+        if(down) {if(!held_.insert(k).second)return;} else held_.erase(k);
+        worker_.post({Action::Key,k,down?1:0});
+    }
+    void toggle_fullscreen() {
+        release();ShowFullScreen(!IsFullScreen());
+        if(!IsFullScreen()){
+#ifdef __WXGTK__
+            // GTK restores menu/status widgets asynchronously. Its cached
+            // client area still excludes them until configure events settle.
+            restore_size_ticks_=2;
+#else
+            size_window(state_.scale,state_.pal);
+#endif
+        }
+        canvas_->Refresh(false);canvas_->SetFocus();
+    }
+    void paint() {
+        wxAutoBufferedPaintDC dc(canvas_);dc.SetBackground(*wxBLACK_BRUSH);dc.Clear();
+        if(!state_.frame)return;
+        auto image=image_of(*state_.frame,state_.pal);
+        wxSize size=canvas_->GetClientSize(); int w=size.x,h=size.y;
+        if(w<1||h<1)return;
+        if(IsFullScreen()) {
+            double aspect=4.0/3.0*(state_.pal?0.9375:0.75)*(state_.pal?1.0:262.0/246.0);
+            if(double(w)/h>=aspect){h=int(h*.98);w=int(h*aspect);}else{w=int(w*.98);h=int(w/aspect);}
+        }
+        dc.DrawBitmap(wxBitmap(image.Scale(std::max(1,w),std::max(1,h),wxIMAGE_QUALITY_BILINEAR)),(size.x-w)/2,(size.y-h)/2);
+    }
+    void begin_modal(){modal_=true;release();worker_.post({Action::Active,0});}
+    void end_modal(){modal_=false;worker_.post({Action::Active,IsActive()});canvas_->SetFocus();}
+    void show_about(){begin_modal();wxAboutDialogInfo info;info.SetName("C64 Emulator");info.SetVersion("0.3");info.SetCopyright("Copyright (c) 2026");info.SetIcon(GetIcon());wxAboutBox(info,this);end_modal();}
+    void custom_keys() {
+        begin_modal(); wxDialog dialog(this,wxID_ANY,"Configure Joystick Keys");
+        auto box=new wxBoxSizer(wxVERTICAL);box->Add(new wxStaticText(&dialog,wxID_ANY,"Click a field and press a key to assign it."),0,wxALL,12);
+        JoystickKeyConfig keys=state_.keys;int* values[]={&keys.key_up,&keys.key_down,&keys.key_left,&keys.key_right,&keys.key_fire};
+        const char* labels[]={"Up","Down","Left","Right","Fire"};
+        for(int i=0;i<5;++i){auto row=new wxBoxSizer(wxHORIZONTAL);row->Add(new wxStaticText(&dialog,wxID_ANY,labels[i]),1,wxALL,6);
+            auto field=new wxTextCtrl(&dialog,wxID_ANY,wxString::FromUTF8(App_GetKeyName(*values[i])),wxDefaultPosition,wxSize(150,-1),wxTE_READONLY);
+            int* value=values[i];field->Bind(wxEVT_KEY_DOWN,[field,value](wxKeyEvent& e){int k=key_id(e);if(k){*value=k;field->SetValue(wxString::FromUTF8(App_GetKeyName(k)));}});
+            row->Add(field,0,wxALL,6);box->Add(row,0,wxEXPAND);}
+        box->Add(dialog.CreateButtonSizer(wxOK|wxCANCEL),0,wxALL|wxALIGN_RIGHT,12);dialog.SetSizerAndFit(box);
+        if(dialog.ShowModal()==wxID_OK){Command c{Action::Custom};c.keys=keys;worker_.post(c);}end_modal();
+    }
+    void menu(wxCommandEvent& e) {
+        int id=e.GetId(); if(closing_)return;
+        if(id==wxID_EXIT){Close();return;}if(id==Fullscreen){toggle_fullscreen();return;}
+        if(id==wxID_ABOUT){show_about();return;}
+#ifdef __WXMSW__
+        auto monitor=monitor_items_.find(id);
+        if(monitor!=monitor_items_.end()){
+            selected_monitor_=monitor->second;starting_monitor=selected_monitor_.number;starting_monitor_id=selected_monitor_.deviceId;
+            release();bool full=IsFullScreen();if(full)toggle_fullscreen();center_on(selected_monitor_);if(full)toggle_fullscreen();
+            Command c{Action::Monitor,starting_monitor};c.path=starting_monitor_id;worker_.post(c);return;
+        }
+#endif
+        if(id==Custom){custom_keys();return;}
+        if(id==Cart||id==Prg||id==Disk||id==Shot) {
+            begin_modal();bool save=id==Shot;
+            wxString filter=id==Cart?"Cartridges (*.crt;*.bin)|*.crt;*.bin|All files|*":id==Prg?"Programs (*.prg)|*.prg|All files|*":id==Disk?"Disk images (*.d64;*.g64)|*.d64;*.g64|All files|*":"PNG image (*.png)|*.png";
+            wxFileDialog dialog(this,save?"Save Screenshot":"Load C64 File",{}, {},filter,save?wxFD_SAVE|wxFD_OVERWRITE_PROMPT:wxFD_OPEN|wxFD_FILE_MUST_EXIST);
+            if(dialog.ShowModal()==wxID_OK){if(save){if(state_.frame&&!image_of(*state_.frame,state_.pal).SaveFile(dialog.GetPath(),wxBITMAP_TYPE_PNG))wxMessageBox("Unable to save screenshot.","Error",wxOK|wxICON_ERROR,this);}
+                else {Command c{id==Cart?Action::Cart:id==Prg?Action::Prg:Action::Disk};c.path=dialog.GetPath().ToUTF8().data();worker_.post(c);}}
+            end_modal();return;
+        }
+        if(id>=Scale1&&id<=Scale4){worker_.post({Action::Scale,id-Scale1+1});return;}
+        if(id>=Arrows&&id<=Numpad){worker_.post({Action::Scheme,id-Arrows});return;}
+        switch(id){
+        case Reset:worker_.post({Action::Reset});break;case Eject:worker_.post({Action::Eject});break;
+        case Pause:manual_pause_=e.IsChecked();worker_.post({Action::Pause,manual_pause_});break;
+        case Pal:case Ntsc:worker_.post({Action::Pal,id==Pal});break;
+        case Lle:case Hle:worker_.post({Action::Drive,id==Lle});break;
+        case Port1:case Port2:worker_.post({Action::Port,id==Port1?1:2});break;
+        case Warp:worker_.post({Action::Warp});break;
+        }
+    }
+    void tick(wxTimerEvent&) {
+        state_=worker_.snapshot();
+        if(state_.done){worker_.join();timer_.Stop();if(!state_.error.empty()&&!closing_)wxMessageBox(wxString::FromUTF8(state_.error),"Error",wxOK|wxICON_ERROR,this);Destroy();return;}
+        if(closing_)return;
+        if(!state_.ready)return;
+        if(restore_size_ticks_>0&&--restore_size_ticks_==0&&!IsFullScreen())size_window(state_.scale,state_.pal);
+        if(scale_!=state_.scale||sized_pal_!=state_.pal){scale_=state_.scale;sized_pal_=state_.pal; if(!IsFullScreen())size_window(scale_,sized_pal_);}
+        auto bar=GetMenuBar();bar->Check(state_.pal?Pal:Ntsc,true);bar->Check(state_.lle?Lle:Hle,true);bar->Enable(Lle,state_.lle_available);
+        bar->Check(Scale1+state_.scale-1,true);bar->Check(state_.port==1?Port1:Port2,true);bar->Check(Arrows+state_.scheme,true);
+        SetStatusText(wxString::Format("%s | %s | %s | %llu frames",state_.pal?"PAL":"NTSC",state_.lle?"1541":"HLE",state_.paused?"Paused":state_.warp?"Warp":"Running",static_cast<unsigned long long>(state_.frames)));
+        canvas_->Refresh(false);
+        if(!smoke_output.empty()){smoke();return;}
+        if(!state_.error.empty()&&shown_error_!=state_.error_revision){shown_error_=state_.error_revision;begin_modal();wxMessageBox(wxString::FromUTF8(state_.error),"C64 Emulator",wxOK|wxICON_ERROR,this);end_modal();}
+        if(!state_.notice.empty()&&shown_notice_!=state_.notice_revision){shown_notice_=state_.notice_revision;begin_modal();wxMessageBox(wxString::FromUTF8(state_.notice),"C64 Emulator",wxOK|wxICON_INFORMATION,this);end_modal();}
+    }
+    void smoke() {
+        ++smoke_ticks_;
+        if(smoke_ticks_>3600){std::ofstream report(std::filesystem::u8path(smoke_output+".txt"));report<<"FAIL timeout frames="<<state_.frames<<" ready="<<state_.basic_ready<<" error="<<state_.error<<"\n";result_code=2;Close();return;}
+        if(smoke_stage_==0&&state_.frames>=240&&state_.basic_ready){
+            wxKeyEvent key_event(wxEVT_KEY_DOWN);
+            key_event.m_keyCode=WXK_NUMPAD_DELETE;parity_ok_&=key_id(key_event)==110;
+            key_event.m_keyCode=WXK_ALT;key_event.m_rawFlags=0x01000000;key_event.m_rawCode=0xffea;
+            parity_ok_&=key_id(key_event)==165;
+#ifdef __WXMSW__
+            parity_ok_&=monsel::FromWindow((HWND)GetHandle()).handle==selected_monitor_.handle;
+            wxMouseEvent click(wxEVT_RIGHT_DOWN);canvas_->GetEventHandler()->ProcessEvent(click);
+            RECT clip{};GetClipCursor(&clip);auto origin=canvas_->ClientToScreen(wxPoint(0,0));
+            parity_ok_&=captured_&&GetTitle().Contains("F10 to release")&&clip.left==origin.x&&clip.top==origin.y;
+            SendMessageW((HWND)canvas_->GetHandle(),WM_SYSKEYDOWN,VK_F10,0);
+            parity_ok_&=!captured_&&!GetTitle().Contains("Captured");
+            release();
+#endif
+            // Exercise a real nested wx dialog loop; Cancel must not apply keys.
+            const auto before=state_.keys;
+            CallAfter([]{for(auto window:wxTopLevelWindows)if(auto dialog=wxDynamicCast(window,wxDialog))if(dialog->IsModal())dialog->EndModal(wxID_CANCEL);});
+            custom_keys();
+            if(state_.keys.key_up!=before.key_up){result_code=3;Close();return;}
+            worker_.post({Action::Pause,1});smoke_stage_=1;smoke_ticks_=0;
+        }
+        else if(smoke_stage_==1&&state_.paused){paused_frames_=state_.frames;SetSize(850,640);toggle_fullscreen();worker_.post({Action::Scale,2});smoke_stage_=2;smoke_ticks_=0;}
+        else if(smoke_stage_==2&&smoke_ticks_>20){
+            toggle_fullscreen();smoke_stage_=3;smoke_ticks_=0;
+        }
+        else if(smoke_stage_==3&&smoke_ticks_>20){
+            Layout();
+            const int expected_width=int(384*(state_.pal?.9375:.75)*2);
+            const int expected_height=(state_.pal?262:246)*2;
+            bool ok=parity_ok_&&state_.frames==paused_frames_&&state_.loaded&&state_.frame&&state_.error.empty()
+                &&!IsFullScreen()&&canvas_->GetClientSize()==wxSize(expected_width,expected_height);
+            if(state_.frame)ok=image_of(*state_.frame,state_.pal).SaveFile(wxString::FromUTF8(smoke_output+".png"),wxBITMAP_TYPE_PNG)&&ok;
+            std::ofstream report(std::filesystem::u8path(smoke_output+".txt"));report<<(ok?"PASS":"FAIL")<<" frames="<<state_.frames<<" paused_resize_fullscreen=1 parity="<<parity_ok_<<" canvas="<<canvas_->GetClientSize().x<<"x"<<canvas_->GetClientSize().y<<"\n";
+            result_code=ok?0:1;Close();Close();smoke_stage_=4;
+        }
+    }
+};
+class App final:public wxApp {
+public:
+    bool OnInit() override {
+        wxInitAllImageHandlers();SetAppName("C64Emu");
+        wxString data=wxFileName(wxStandardPaths::Get().GetExecutablePath()).GetPath();
+        options.roms=(data+"/roms/").ToUTF8().data();
+        std::string explicit_data;
+        for(int i=1;i<argc;++i){wxString arg=argv[i];auto next=[&](){return i+1<argc?std::string(wxString(argv[++i]).ToUTF8()):std::string();};
+            if(arg=="--rom-dir")options.roms=next();else if(arg=="--data-dir")explicit_data=next();else if(arg=="--config")options.config=next();
+#ifdef __WXMSW__
+            else if(arg=="--monitor"||arg=="-monitor"){wxString value=wxString::FromUTF8(next());long number=0;if(!value.ToLong(&number)||number<1||number>32767){wxMessageBox("Monitor must be a positive number.","C64 Emulator");return false;}monitor_override=int(number);monitor_id_override.clear();}
+            else if(arg=="--monitor-id"||arg=="-monitorid")monitor_id_override=next();
+#endif
+            else if(arg=="--smoke")smoke_output=next();else if(arg=="--silent")options.silent=true;else if(arg=="-cycle"||arg=="/cycle"||arg=="--cycle")options.cycle=true;
+            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [FILE]","C64Emu");return false;}
+            else options.startup=arg.ToUTF8().data();}
+        if(!options.startup.empty())options.startup=std::filesystem::absolute(std::filesystem::u8path(options.startup)).u8string();
+        options.roms=std::filesystem::absolute(std::filesystem::u8path(options.roms)).u8string()+"/";
+        if(!options.config.empty())options.config=std::filesystem::absolute(std::filesystem::u8path(options.config)).u8string();
+        if(!smoke_output.empty())smoke_output=std::filesystem::absolute(std::filesystem::u8path(smoke_output)).u8string();
+        if(!explicit_data.empty())data=wxString::FromUTF8(explicit_data);
+        else if(!wxFileExists(data+"/c64Emu.ini"))data=wxStandardPaths::Get().GetUserDataDir();
+        if(!wxFileName::Mkdir(data,wxS_DIR_DEFAULT,wxPATH_MKDIR_FULL)&&!wxDirExists(data))return false;
+        wxFileName data_path(data,wxEmptyString);data_path.MakeAbsolute();data=data_path.GetPath();
+        wxSetWorkingDirectory(data);
+        if(options.config.empty())options.config=std::string((data+"/c64Emu.ini").ToUTF8());
+        // Read startup placement before the worker starts owning INI state.
+        SetIniFile(options.config.c_str());
+        initial_scale=std::clamp(get_config_int("Display","Scale",3),1,4);
+        initial_pal=get_config_string(std::string("Video"),std::string("Standard"),std::string("NTSC"))=="PAL";
+#ifdef __WXMSW__
+        starting_monitor=monitor_override?monitor_override:get_config_int("main","starting_monitor",1);
+        starting_monitor_id=monitor_override?"":get_config_string(std::string("main"),std::string("starting_monitor_id"),std::string());
+        if(!monitor_id_override.empty())starting_monitor_id=monitor_id_override;
+#endif
+        LogOpen("c64Emu.log");if(!smoke_output.empty())Log::setLevel(Log::Level::Error);new MainFrame;return true;
+    }
+    int OnRun() override {wxApp::OnRun();return result_code;}
+    int OnExit() override {LogClose();return 0;}
+};
+}
+wxIMPLEMENT_APP(App);

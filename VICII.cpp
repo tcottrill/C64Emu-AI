@@ -353,6 +353,8 @@ bool VIC_II::execute_cycle()
 	}
 	fetch_sprites_phi1(ci);
 
+	const bool can_sprite_sprite_irq = regs[SSCOL] == 0;
+	const bool can_sprite_data_irq = regs[SDCOL] == 0;
 	draw_pixel();
 
 	if (clear_collisions) {
@@ -360,6 +362,14 @@ bool VIC_II::execute_cycle()
 		clear_collisions = 0;
 	}
 
+	// Collision reads clear this cycle's pixels before IRQ edge detection.
+	// Only a surviving zero-to-nonzero transition raises a new interrupt;
+	// clearing collision data does not acknowledge an already latched IRQ.
+	const bool new_sprite_sprite_irq = can_sprite_sprite_irq && regs[SSCOL];
+	const bool new_sprite_data_irq = can_sprite_data_irq && regs[SDCOL];
+	if (new_sprite_sprite_irq) irq_sprite_sprite = true;
+	if (new_sprite_data_irq) irq_sprite_data = true;
+	if (new_sprite_sprite_irq || new_sprite_data_irq) update_interrupts();
 
 	// -------------------------------------------------------------------------
 	// Phi2: line / frame bookkeeping
@@ -528,6 +538,7 @@ bool VIC_II::execute_cycle()
 
 uint8_t VIC_II::read_byte(uint16_t addr) {
 	uint16_t full_addr = (vic_bank_addr + addr) & 0xFFFF;
+	if (memory_read_callback) return memory_read_callback(full_addr);
 	// Char ROM phantom mapping (Banks 0/2 at 0x1000-0x1FFF)
 	if (is_char_rom(addr)) return char_rom[addr & 0x0FFF];
 	return ram[full_addr];
@@ -847,18 +858,14 @@ void VIC_II::draw_pixel()
 				}
 			}
 
-			// Collisions. The IRQ is raised only when a collision register
-			// goes from zero to non-zero.
-			bool new_irq = false;
+			// Accumulate collisions; execute_cycle handles reads and IRQs
+			// after all pixels in this cycle have been drawn.
 			if (hit && gfx_is_fg) {
-				if (regs[SDCOL] == 0) { irq_sprite_data = true; new_irq = true; }
 				regs[SDCOL] |= hit;
 			}
 			if (hit & (hit - 1)) {
-				if (regs[SSCOL] == 0) { irq_sprite_sprite = true; new_irq = true; }
 				regs[SSCOL] |= hit;
 			}
-			if (new_irq) update_interrupts();
 		}
 
 		// ---------------------------------------------------------------------

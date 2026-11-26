@@ -43,6 +43,15 @@ public:
     uint8_t get_port_b_output();
     void flag_input(); // FLAG pin trigger
 
+    // Serial pins are open drain: true means released/high. Change inputs
+    // between execute_cycle calls, at the same boundary as CPU register I/O.
+    // CNT rising edges synchronize SP sampling two subsequent clocks later.
+    void set_sp_input(bool high) { sp_input = high; }
+    void set_cnt_input(bool high);
+    bool get_sp_output() const { return sp_output; }
+    bool get_cnt_output() const { return cnt_output; }
+    std::function<void(bool sp_released, bool cnt_released)> serial_output_callback;
+
     // CPU Interface
     uint8_t read(uint8_t reg);
     void write(uint8_t reg, uint8_t data);
@@ -137,8 +146,20 @@ private:
 
     // Serial Port
     uint8_t sdr = 0;
-    int sdr_count = 0;
-    bool sdr_pending = false;
+    uint8_t tx_shift = 0, tx_buffer = 0, rx_shift = 0;
+    unsigned tx_edges = 0, rx_bits = 0, rx_edges = 0;
+    bool tx_buffered = false;
+    bool sp_input = true, cnt_input = true;
+    bool sp_output = true, cnt_output = true;
+    bool cnt_rise_pending = false;
+    uint8_t tx_load_pipe = 0, tx_clock_pipe = 0, serial_irq_pipe = 0;
+    unsigned rx_sample_delay = 0;
+    bool ta_underflow_previous = false;
+    uint8_t cnt_history = 0x0f;
+    bool serial_force_finish = false;
+    void serial_cycle();
+    void serial_direction_change(bool output);
+    void serial_pins(bool sp, bool cnt);
 
     // Helpers
     void set_irq_flag(uint8_t bits);

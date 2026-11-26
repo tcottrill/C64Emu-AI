@@ -220,6 +220,56 @@ static void test_collision_under_border() {
     CHECK_EQ(r.vic->read(VIC_II::SDCOL), 0x00);
 }
 
+static void test_collision_irq_read_order() {
+    // Two sprites overlap each other and solid foreground at X=24 on line 51.
+    // VICE clears a pending $D01E/$D01F read after drawing, BEFORE checking
+    // zero-to-nonzero collision transitions for IRQs. Reading one must not
+    // suppress the other source. CPU accesses here follow each VIC cycle.
+    for (bool pal : {true, false}) {
+        for (int clear_reg : {0, int(VIC_II::SSCOL), int(VIC_II::SDCOL)}) {
+            Rig r(pal);
+            r.run_to_frame_end();
+            std::memset(&g_ram[0x0400], 1, 1000);
+            std::memset(&g_chr[8], 0xFF, 8);
+            sprite_setup(r, 0, 24, 50);
+            sprite_setup(r, 1, 24, 50);
+            r.vic->write(VIC_II::SPENA, 3);
+            const int irq_mask = clear_reg == VIC_II::SSCOL ? 4 :
+                                 clear_reg == VIC_II::SDCOL ? 2 : 6;
+            r.vic->write(VIC_II::IMR, uint8_t(irq_mask));
+            r.vic->write(VIC_II::IRR, 0x0F);
+            r.run_to(51, 17);
+            CHECK_EQ(r.vic->read(VIC_II::IRR) & 0x86, 0);
+            CHECK(!r.irq);
+            if (clear_reg) CHECK_EQ(r.vic->read(uint8_t(clear_reg)), 0);
+            r.step(); // draws X=24..31: first collision of both kinds
+            const int expected = clear_reg == VIC_II::SSCOL ? 2 :
+                                 clear_reg == VIC_II::SDCOL ? 4 : 6;
+            CHECK_EQ(r.vic->read(VIC_II::IRR) & 0x86, clear_reg ? expected : 0x86);
+            CHECK_EQ(r.irq, clear_reg == 0);
+            if (clear_reg) {
+                CHECK_EQ(r.irq_line, -1); // not even a transient IRQ callback
+                CHECK_EQ(r.vic->read(uint8_t(clear_reg)), 0);
+            } else {
+                // Clearing collision data must not acknowledge an already
+                // latched IRQ. Only $D019 acknowledgement does that.
+                CHECK_EQ(r.vic->read(VIC_II::SSCOL), 3);
+                r.step();
+                CHECK_EQ(r.vic->read(VIC_II::IRR) & 0x86, 0x86);
+                CHECK(r.irq);
+                r.vic->write(VIC_II::IRR, 6);
+                CHECK(!r.irq);
+                r.step(); // cleared SSCOL can now latch a fresh collision
+                CHECK_EQ(r.vic->read(VIC_II::IRR) & 0x86, 0x84);
+                r.vic->write(VIC_II::IRR, 6);
+                r.step(); // occupied registers must not retrigger
+                CHECK_EQ(r.vic->read(VIC_II::IRR) & 0x86, 0);
+                CHECK(!r.irq);
+            }
+        }
+    }
+}
+
 static void test_register_read_masks() {
     Rig r(true);
     r.vic->write(VIC_II::CR2, 0x08);     CHECK_EQ(r.vic->read(VIC_II::CR2), 0xC8);
@@ -395,6 +445,7 @@ static void run_all() {
     test_sprite_x_expand_and_mc();
     test_register_read_masks();
     test_collision_under_border();
+    test_collision_irq_read_order();
     test_sprite_x_wrap();
     test_invalid_mode_black();
     test_frame_length();

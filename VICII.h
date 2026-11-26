@@ -51,6 +51,10 @@ public:
     // from the byte the CPU is addressing (VICE vicii_fetch_matrix).
     std::function<uint16_t()> cpu_pc_callback;
 
+    // Optional system PLA mapping, with the full banked VIC address.
+    // All graphics, matrix, pointer and sprite fetches use this path.
+    std::function<uint8_t(uint16_t)> memory_read_callback;
+
     // Rendering Offsets
     int x_output_offset_pixels = 0;
     int y_output_offset_pixels = 0;

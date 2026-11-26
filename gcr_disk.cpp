@@ -1,6 +1,8 @@
 #include "gcr_disk.h"
 #include <fstream>
 #include <cstring>
+#include <filesystem>
+#include <algorithm>
 const uint8_t GCRDisk::GCR_ENCODE[16] = {
     0x0A,0x0B,0x12,0x13,0x0E,0x0F,0x16,0x17,
     0x09,0x19,0x1A,0x1B,0x0D,0x1D,0x1E,0x15
@@ -25,20 +27,23 @@ bool GCRDisk::decode5(const uint8_t in[5], uint8_t out[4]) {
 }
 // Accepts BOTH .d64 (decoded sectors) and .g64 (raw GCR per half-track). The .g64
 // path carries the exact on-disk bytes (custom sync/gaps, half-tracks) that a .d64
-// can't represent, so copy-protected / custom-GCR titles read faithfully.
+// can't represent. Read electronics operate on bits; no analog flux-file import.
 bool GCRDisk::mount_d64(const std::string& path) {
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
     if (!f) return false;
     std::streamsize n = f.tellg();
     if (n < 12) return false;
     f.seekg(0);
     std::vector<uint8_t> buf((size_t)n);
     f.read(reinterpret_cast<char*>(buf.data()), n);
-    image_path = path;                               // for flushing writes back
+    if (!f) return false;
 
     // .g64 raw-GCR image? (signature "GCR-1541")
-    if (n >= 8 && std::memcmp(buf.data(), "GCR-1541", 8) == 0)
-        return load_g64(buf);
+    if (n >= 8 && std::memcmp(buf.data(), "GCR-1541", 8) == 0) {
+        if (!load_g64(buf)) return false;
+        image_path = path;
+        return true;
+    }
 
     // .d64 sector image (35- or 40-track), plain or with appended per-sector
     // error info (683/768 FDC error bytes; copy protections rely on those
@@ -48,7 +53,8 @@ bool GCRDisk::mount_d64(const std::string& path) {
     if      (n == 174848 || n == 175531) { base = 174848; tracks = 35; }
     else if (n == 196608 || n == 197376) { base = 196608; tracks = 40; }
     else return false;
-    g64 = false; g64_track.clear(); g64_spd.clear();
+    image_path = path;
+    g64 = false; g64_track.clear(); g64_spd.clear(); g64_offsets.clear(); g64_image.clear();
     error_info.clear();
     if ((size_t)n > base)
         error_info.assign(buf.begin() + base, buf.end());
@@ -63,7 +69,9 @@ bool GCRDisk::mount_d64(const std::string& path) {
     // Rebuild the GCR under the head from the NEW image. Without this the drive
     // keeps serving the previous disk's track until the next seek -> a disk swap
     // is invisible if the program reads the track the head is already on.
-    rebuild_current_track();
+    rebuild_current_track(false);
+    head_pos = 0; head_bit = media_phase = cycle_accum = 0;
+    was_writing = false; noise_lfsr = 0x2545F491; reset_reader();
     return true;
 }
 
@@ -71,7 +79,7 @@ bool GCRDisk::mount_d64(const std::string& path) {
 // little-endian track-offset table, a 4-byte speed-zone table, then per-track
 // [u16 length][GCR bytes]. We keep the raw GCR for each half-track verbatim.
 bool GCRDisk::load_g64(const std::vector<uint8_t>& d) {
-    if (d.size() < 12) return false;
+    if (d.size() < 12 || d[8] != 0) return false;
     auto rd16 = [&](size_t o) -> uint32_t {
         return (o + 1 < d.size()) ? ((uint32_t)d[o] | ((uint32_t)d[o + 1] << 8)) : 0; };
     auto rd32 = [&](size_t o) -> uint32_t {
@@ -84,22 +92,33 @@ bool GCRDisk::load_g64(const std::vector<uint8_t>& d) {
     size_t spd_tbl = off_tbl + 4 * (size_t)nht;
     if (spd_tbl + 4 * (size_t)nht > d.size()) return false;
 
-    g64_track.assign(nht, {});
-    g64_spd.assign(nht, 2);
+    // Validate into temporary storage: malformed media must not replace a
+    // mounted disk (or redirect later write-back to the rejected filename).
+    std::vector<std::vector<uint8_t>> tracks(nht), speeds(nht);
+    std::vector<uint32_t> offsets(nht);
     int maxt = 18;
     for (int i = 0; i < nht; ++i) {
         uint32_t toff = rd32(off_tbl + 4 * i);
-        if (toff != 0 && (size_t)toff + 2 <= d.size()) {
+        if (toff != 0) {
+            if (toff < spd_tbl + 4 * (size_t)nht || (size_t)toff + 2 > d.size()) return false;
             uint32_t len = rd16(toff);
-            if (len > 0 && (size_t)toff + 2 + len <= d.size())
-                g64_track[i].assign(d.begin() + toff + 2, d.begin() + toff + 2 + len);
+            if (!len || len > rd16(10) || (size_t)toff + 2 + len > d.size()) return false;
+            tracks[i].assign(d.begin() + toff + 2, d.begin() + toff + 2 + len);
+            offsets[i] = toff + 2;
         }
         uint32_t soff = rd32(spd_tbl + 4 * i);
-        if (soff < 4) g64_spd[i] = (uint8_t)soff;    // constant speed zone for the whole track
-        else { int t = (i / 2) + 1; g64_spd[i] = (uint8_t)((t <= 17) ? 3 : (t <= 24) ? 2 : (t <= 30) ? 1 : 0); }
-        if (!g64_track[i].empty()) { int t = (i / 2) + 1; if (t > maxt) maxt = t; }
+        speeds[i].assign(tracks[i].size(), (uint8_t)soff);
+        if (soff >= 4 && !tracks[i].empty()) {
+            size_t bytes = (tracks[i].size() + 3) / 4;
+            if (soff < spd_tbl + 4 * (size_t)nht || (size_t)soff > d.size() || bytes > d.size() - soff) return false;
+            for (size_t b = 0; b < tracks[i].size(); ++b)
+                speeds[i][b] = (d[soff + b / 4] >> (6 - 2 * (b % 4))) & 3;
+        }
+        if (!tracks[i].empty()) { int t = (i / 2) + 1; if (t > maxt) maxt = t; }
     }
 
+    g64_track = std::move(tracks); g64_spd = std::move(speeds);
+    g64_offsets = std::move(offsets); g64_image = d;
     g64 = true;
     is_mounted = true;
     image.clear();
@@ -107,13 +126,18 @@ bool GCRDisk::load_g64(const std::vector<uint8_t>& d) {
     track_dirty = image_dirty = false;
     max_track = maxt;
     id1 = id2 = 0;                                    // headers come from the raw GCR, not regenerated
-    rebuild_current_track();
+    rebuild_current_track(false);
+    head_pos = 0; head_bit = media_phase = cycle_accum = 0;
+    was_writing = false; noise_lfsr = 0x2545F491; reset_reader();
     return true;
 }
 void GCRDisk::unmount() {
     image.clear(); error_info.clear(); cur_track_gcr.clear();
-    g64_track.clear(); g64_spd.clear(); g64 = false;
+    g64_track.clear(); g64_spd.clear(); g64_offsets.clear(); g64_image.clear(); g64 = false;
     is_mounted = false;
+    track_prefix.clear();track_clocks = 3200000;rotation_clock = 0;
+    head_pos = 0; head_bit = media_phase = cycle_accum = 0;
+    was_writing = false; reset_reader();
 }
 
 uint8_t GCRDisk::sector_error(int track, int sector) const {
@@ -207,7 +231,8 @@ void GCRDisk::step(int dir) {
         rebuild_current_track();
     }
 }
-void GCRDisk::rebuild_current_track() {
+void GCRDisk::rebuild_current_track(bool preserve_phase) {
+    const uint32_t old_clock = rotation_clock, old_length = track_clocks;
     if (g64) {
         cur_ht = half_track;
         int idx = half_track - 2;            // half_track 2 -> .g64 entry 0 (track 1.0)
@@ -216,15 +241,30 @@ void GCRDisk::rebuild_current_track() {
         else
             cur_track_gcr.clear();           // unformatted half-track: nothing under the head
         cur_track_num = half_track / 2;
-        if (cur_track_gcr.empty() || head_pos >= cur_track_gcr.size()) head_pos = 0;
-        return;
+    } else {
+        int t = half_track / 2;
+        if (t < 1) t = 1;
+        if (t > max_track) t = max_track;
+        cur_track_num = t;
+        cur_track_gcr = build_track_gcr(t);
     }
-    int t = half_track / 2;
-    if (t < 1) t = 1;
-    if (t > max_track) t = max_track;
-    cur_track_num = t;
-    cur_track_gcr = build_track_gcr(t);
-    if (cur_track_gcr.empty() || head_pos >= cur_track_gcr.size()) head_pos = 0;
+    track_prefix.assign(cur_track_gcr.size()+1,0);
+    for(size_t i=0;i<cur_track_gcr.size();++i) {
+        const int zone = g64 ? g64_spd[cur_ht-2][i] : (32-cycles_per_byte(cur_track_num))/2;
+        track_prefix[i+1] = track_prefix[i] + 8*(64-4*zone);
+    }
+    track_clocks = cur_track_gcr.empty() ? 3200000 : track_prefix.back();
+    rotation_clock = preserve_phase ? (uint32_t)(uint64_t(old_clock)*track_clocks/old_length) : 0;
+    head_pos = 0;head_bit = media_phase = 0;
+    if(!cur_track_gcr.empty()) {
+        head_pos = size_t(std::upper_bound(track_prefix.begin(),track_prefix.end(),rotation_clock)-track_prefix.begin()-1);
+        const int period = (track_prefix[head_pos+1]-track_prefix[head_pos])/8;
+        const int within = rotation_clock-track_prefix[head_pos];
+        head_bit = within/period;media_phase = within%period;
+    }
+    // A new head position cannot retain the previous track's partial byte or
+    // SYNC history. The noise generator itself continues across seeks.
+    reset_reader();
 }
 
 // --- Write-back ---------------------------------------------------------------
@@ -240,7 +280,19 @@ void GCRDisk::flush_track() {
     if (!track_dirty) return;
     if (g64) {                               // keep raw GCR writes in the per-half-track store
         int idx = cur_ht - 2;
-        if (idx >= 0 && idx < (int)g64_track.size()) g64_track[idx] = cur_track_gcr;
+        if (idx >= 0 && idx < (int)g64_track.size()) {
+            g64_track[idx] = cur_track_gcr;
+            std::memcpy(g64_image.data() + g64_offsets[idx], cur_track_gcr.data(), cur_track_gcr.size());
+            // Shared/overlapping track records must read the same bytes in
+            // this session as they will after the image is reopened.
+            const size_t begin = g64_offsets[idx], end = begin + cur_track_gcr.size();
+            for (size_t other = 0; other < g64_track.size(); ++other) {
+                size_t off = g64_offsets[other], len = g64_track[other].size();
+                if (len && off < end && off + len > begin)
+                    std::memcpy(g64_track[other].data(), g64_image.data() + off, len);
+            }
+            image_dirty = true;
+        }
         track_dirty = false;
         return;
     }
@@ -250,11 +302,14 @@ void GCRDisk::flush_track() {
 
 bool GCRDisk::flush_to_file() {
     if (!image_dirty || image_path.empty()) return false;
-    std::ofstream f(image_path, std::ios::binary | std::ios::trunc);
+    std::ofstream f(std::filesystem::u8path(image_path), std::ios::binary | std::ios::trunc);
     if (!f) return false;
-    f.write(reinterpret_cast<const char*>(image.data()), (std::streamsize)image.size());
-    if (!error_info.empty())    // keep the error-info variant a valid error-info .d64
+    const auto& output = g64 ? g64_image : image;
+    f.write(reinterpret_cast<const char*>(output.data()), (std::streamsize)output.size());
+    if (!g64 && !error_info.empty())    // keep the error-info variant a valid error-info .d64
         f.write(reinterpret_cast<const char*>(error_info.data()), (std::streamsize)error_info.size());
+    f.flush();
+    if (!f) return false;
     image_dirty = false;
     return true;
 }
@@ -341,7 +396,7 @@ int GCRDisk::track_capacity(int t) {
 int GCRDisk::written_speed() const {
     if (g64) {
         int idx = half_track - 2;
-        return (idx >= 0 && idx < (int)g64_spd.size()) ? g64_spd[idx] : 2;
+        return (idx >= 0 && idx < (int)g64_spd.size() && head_pos < g64_spd[idx].size()) ? g64_spd[idx][head_pos] : 2;
     }
     int t = half_track / 2;
     if (t >= 1  && t <= 17) return 3;
@@ -356,31 +411,96 @@ int GCRDisk::cur_cpb() const {
     int s = (density >= 0) ? density : written_speed();
     return 32 - 2 * s;                       // speed 0->32, 1->30, 2->28, 3->26 cyc/byte
 }
-bool GCRDisk::tick_surface() {
-    if (++cycle_accum < cur_cpb()) return false;
-    cycle_accum = 0;
-    prev_byte = cur_byte;
-    // Clean bytes only when there IS flux under the head and the drive samples
-    // it at the speed it was written with. An unformatted (half-)track or a
-    // density mismatch reads as noise on real hardware - byte-ready keeps
-    // pulsing at the drive's rate, the data is garbage, and no stable sync can
-    // persist. (Protections read unformatted zones / flip the density and check
-    // for exactly this.)
-    bool clean = !cur_track_gcr.empty() &&
-                 (density < 0 || density == written_speed());
-    if (clean) {
-        cur_byte = cur_track_gcr[head_pos];
-        head_pos = (head_pos + 1) % cur_track_gcr.size();
-    } else {
-        noise_lfsr ^= noise_lfsr << 13;      // xorshift32: deterministic noise
-        noise_lfsr ^= noise_lfsr >> 17;
-        noise_lfsr ^= noise_lfsr << 5;
-        cur_byte = (uint8_t)noise_lfsr;
-        if (!cur_track_gcr.empty())          // the media still rotates underneath
-            head_pos = (head_pos + 1) % cur_track_gcr.size();
-    }
+uint32_t GCRDisk::next_noise() {
+    noise_lfsr ^= noise_lfsr << 13;
+    noise_lfsr ^= noise_lfsr >> 17;
+    noise_lfsr ^= noise_lfsr << 5;
+    return noise_lfsr;
+}
+void GCRDisk::reset_reader() {
+    read_shift = 0; read_bits = 0; read_one = false; cur_byte = 0x55;
+    read_period = read_countdown = 2 * cur_cpb();
+    weak_countdown = 288;
+}
+bool GCRDisk::sample_bit(bool one) {
+    read_shift = ((read_shift << 1) | (one ? 1 : 0)) & 0x3ff;
+    if (sync_active()) { read_bits = 0; return false; }
+    if (++read_bits < 8) return false;
+    read_bits = 0;
+    cur_byte = (uint8_t)read_shift;
     return true;
 }
+bool GCRDisk::tick_surface(bool writing) {
+    if (!is_mounted) return false;
+    // The existing byte writer lays down one byte per drive-divider interval.
+    // Do not target writes using the old recording's read clock: a format may
+    // intentionally use a different density. A flux writer is separate work.
+    if (writing) {
+        // Retain the byte writer's alignment/pacing until bit-level write
+        // splices and variable-density track geometry are implemented.
+        if (!was_writing) cycle_accum = 0;
+        was_writing = true;
+        reset_reader();
+        const int byte_cycles = cur_cpb();
+        const bool ready = ++cycle_accum >= byte_cycles;
+        if (ready) cycle_accum = 0;
+        if (cur_track_gcr.empty()) {
+            // There is no byte geometry to write, but the spindle keeps moving.
+            rotation_clock = (rotation_clock + 16) % track_clocks;
+            head_bit = media_phase = 0;
+        } else {
+            if (ready) head_pos = (head_pos + 1) % cur_track_gcr.size();
+            const int period = (track_prefix[head_pos+1]-track_prefix[head_pos])/8;
+            // Keep the rounded byte writer's cursor and angular phase in
+            // agreement even if the write gate closes before a byte completes.
+            const int within = cycle_accum * (period*8) / byte_cycles;
+            head_bit = within/period; media_phase = within%period;
+            rotation_clock = track_prefix[head_pos]+within;
+        }
+        return ready;
+    }
+    if (was_writing) { was_writing = false; reset_reader(); }
+    bool ready = false;
+    // One recorded one represents a flux reversal at the cell midpoint.
+    // A reversal recenters the read clock; the next sample is half a selected
+    // cell later. Missing reversals shift zeroes at the free-running rate.
+    // This preserves bit phase when the selected and recorded densities differ.
+    for (int sub = 0; sub < 16; ++sub) {
+        const int media_period = 64 - 4 * written_speed();
+        const int selected_period = density < 0 ? media_period : 64 - 4 * density;
+        if (selected_period != read_period) {
+            read_countdown += selected_period - read_period;
+            read_period = selected_period;
+        }
+        ++media_phase;
+        bool flux = media_phase == media_period / 2 && !cur_track_gcr.empty()
+                    && (cur_track_gcr[head_pos] & (0x80 >> head_bit));
+        --read_countdown;
+        if (flux) {
+            // A clean transition restores amplifier stability. The bounded
+            // noise model approximates the analog head, not G64 file data.
+            weak_countdown = 288 + (next_noise() & 31); // 18..20 us
+        } else if (--weak_countdown <= 0) {
+            flux = true;
+            weak_countdown = 32 + next_noise() % 369; // further noise: 2..25 us
+        }
+        if (flux) { read_one = true; read_countdown = read_period / 2; }
+        if (read_countdown <= 0) {
+            ready = sample_bit(read_one) || ready;
+            read_one = false;
+            read_countdown = read_period;
+        }
+        if (media_phase >= media_period) {
+            media_phase = 0;
+            if (++head_bit == 8) {
+                head_bit = 0;
+                if (!cur_track_gcr.empty()) head_pos = (head_pos + 1) % cur_track_gcr.size();
+            }
+        }
+        if (++rotation_clock == track_clocks) rotation_clock = 0;
+    }
+    return ready;
+}
 bool GCRDisk::sync_active() const {
-    return cur_byte == 0xFF && prev_byte == 0xFF;   // inside a sync run
+    return read_shift == 0x3ff;
 }

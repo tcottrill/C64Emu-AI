@@ -2,7 +2,11 @@
 #ifndef C64_APP_H
 #define C64_APP_H
 
+#ifdef C64_WX
+#include "host/keys.h"
+#else
 #include <windows.h>
+#endif
 #include <cstdint>
 #include "commodore64.h" 
 
@@ -74,10 +78,21 @@ bool App_IsRomLoaded();
 // The UI passes the filename/path, the App handles the loading.
 // Note: We still pass HWND for the File Open Dialog helper, 
 // but the core logic resides here.
+#ifndef C64_WX
 void App_LoadRomDialog(HWND hWnd);
-void App_EjectCartridge();
 void App_LoadPRGDialog(HWND hWnd);
 void App_LoadDiskDialog(HWND hWnd);
+#endif
+bool App_LoadRom(const std::string& path);
+bool App_LoadPRG(const std::string& path);
+bool App_BasicReady();
+bool App_KeyboardReleased();
+bool App_LoadDisk(const std::string& path);
+void App_ReleaseInput();
+void App_SetRomDirectory(const std::string& path, bool cycle);
+uint64_t App_FrameCount();
+void App_SetSilent(bool silent);
+void App_EjectCartridge();
 void App_Reset();
 
 // =============================================================

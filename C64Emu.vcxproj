@@ -143,6 +143,7 @@
     <ClInclude Include="joystick.h" />
     <ClInclude Include="mixer.h" />
     <ClInclude Include="rawinput.h" />
+    <ClInclude Include="resid16\wave.h" />
     <ClInclude Include="Resource.h" />
     <ClInclude Include="sid_6581.h" />
     <ClInclude Include="sys_log.h" />
@@ -150,6 +151,7 @@
     <ClInclude Include="via6522.h" />
     <ClInclude Include="VICII.h" />
     <ClInclude Include="WindowCode.h" />
+    <ClInclude Include="host\window\monitor_select.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="c1541_lle.cpp" />
@@ -177,6 +179,7 @@
     <ClCompile Include="via6522.cpp" />
     <ClCompile Include="VICII.cpp" />
     <ClCompile Include="WindowCode.cpp" />
+    <ClCompile Include="host\window\monitor_select.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="C64Emu.rc" />

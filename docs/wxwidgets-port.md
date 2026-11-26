@@ -1,0 +1,144 @@
+# Shared Windows/Linux GUI
+
+The CMake `c64emu` target builds the same wxWidgets application on Windows and Linux. The original Visual Studio project and Win32 frontend remain available as a migration reference; the user's pre-existing project-file edits are preserved.
+
+## Build
+
+Requires CMake 3.24+, C++17, wxWidgets 3.2+ core/base, and threads. Linux additionally requires ALSA development files; a source wx build needs GTK3 development files. Windows uses the Windows SDK's XAudio2/XInput/WinMM.
+
+Use an installed wxWidgets development package, or explicitly supply its source tree:
+
+```
+cmake -S . -B build/windows -DC64_WX_SOURCE=C:/path/to/wxWidgets
+cmake --build build/windows --config Release
+ctest --test-dir build/windows -C Release --output-on-failure
+
+cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DC64_WX_SOURCE=/path/to/wxWidgets
+cmake --build build/linux -j4
+ctest --test-dir build/linux --output-on-failure
+```
+
+Omit `C64_WX_SOURCE` to use an installed wxWidgets package. Verification used the locally available wxWidgets 3.3.4 source. No dependency is downloaded implicitly, and no sibling checkout is needed at runtime.
+
+## Run and data
+
+```
+c64emu --rom-dir /path/to/roms --data-dir /path/to/writable-data
+c64emu --rom-dir /path/to/roms "program with spaces.prg"
+```
+
+`--rom-dir` names the directory containing `basic.901226-01.bin`, `kernal.901227-02.bin`, `characters.901225-01.bin`, and optionally `dos1541` for low-level drive emulation. Without it, ROMs are sought beside the executable in `roms`. Existing ROMs are not redistributed.
+
+An existing `c64Emu.ini` beside the executable selects portable-install data behavior. Otherwise wx's per-user application directory holds settings, logs and `vdrive`. `--data-dir` overrides this, and `--config` can select a specific INI. Existing INI sections, custom virtual-key numbers and unknown settings are retained. Paths accept spaces and UTF-8. `--cycle` forces cycle-accurate mode; `--silent` disables audio. A positional CRT/BIN, PRG, D64 or G64 is loaded at startup. PRGs wait for BASIC READY before injection.
+
+## Ownership and timing
+
+The GUI owns wx objects and presents immutable copied frame buffers with bilinear scaling, matching the original frontend's GL_LINEAR filtering. Native wx paint operations must run on the GUI thread; this is a deliberate synchronized presentation boundary, not an emulation scheduler. PAL/NTSC palette, NTSC overscan crop, pixel aspect and fullscreen letterboxing follow the original frontend.
+
+One worker owns the C64, drive, mutable settings, input and audio submission. Commands use a mutex-protected queue; status and frames are published snapshots. Repaint/resize never advances the CPU, paused commands remain serviceable, startup precedes interactive readiness, and stop is atomic. Closing requests stop and keeps the frame alive until the worker reports completion and joins. Repeated close follows the same path.
+
+The 6502, VIC, CIA, SID and drive algorithms are retained. Linux substitutes stackful `ucontext` host contexts for Windows fibers to preserve the existing one-cycle drive yielding contract. Windows still uses fibers. Linux evdev and audio host code is reused from the PET reference with its notices retained; Windows keeps XAudio2 and XInput/WinMM.
+
+## Parity and verification
+
+| Feature | Implementation / evidence |
+|---|---|
+| Cart load/eject, PRG, D64/G64, reset | Shared menus, wx file dialogs, worker path commands; existing cartridge/GCR tests |
+| PAL/NTSC, scale 1–4, fullscreen | Shared settings; worker PAL switch; GUI resize/fullscreen smoke |
+| HLE/LLE drive | Same core and mode setting; LLE disabled when DOS ROM absent |
+| Keyboard and joystick presets/custom keys | Existing symbolic C64 mapping; wx key translation including NumLock-off keypad; settings preserved |
+| Mouse capture, F10 release, F11 warp, Alt+Enter | Shared event handlers; release on focus/menu/modal entry |
+| About and custom-key dialog | Shared wx dialogs; custom changes apply only on OK |
+| Pause and screenshot | Shared additional menu actions; paused repaint and PNG output exercised |
+| Startup CLI, UTF-8 paths | Synthetic startup PRG with spaces/Unicode; waits for BASIC READY |
+| Settings | CRLF Windows INI regression and existing schema |
+| Shutdown | Worker regression and two immediate GUI close requests |
+| ROM browser, save states, debugger | Not present in the existing frontend; not invented by this migration |
+
+Run `python tests/gui_smoke.py EXECUTABLE ROM_DIRECTORY OUTPUT_DIRECTORY` for boot and startup-PRG GUI checks in isolated data directories. For isolated Linux testing, install Openbox and use `xvfb-run -a python3 tests/gui_smoke_x11.py ...`. This wrapper runs a test window manager and forces GTK onto the isolated X11 display instead of inheriting WSL's Wayland display. It saves reports, PNG frames and process logs. The startup program changes the border to red, making execution visually distinguishable from normal boot. The GUI smoke also opens and cancels the custom-key dialog.
+
+Verified on 2026-11-09: Windows Release/MSVC and Linux Release/GCC builds; 9/9 core/settings CTest cases on each; real-ROM worker input-release/lifecycle regression on each; both GUI workflows on each. Final artifacts are under `test-output/windows-final` and `test-output/linux-final`. Both boot screenshots show BASIC READY; both startup screenshots show the expected red border. No CPU/device algorithm was replaced.
+
+Hardware gamepad/disconnect/rumble, audible output, native Linux GPU/Wayland behavior and packaging require separate physical-system verification. Xvfb/WSL checks do not establish those properties. No package, commit or publication is produced by this port.
+
+## Windows monitor selection
+
+All Windows GUI builds include the supplied `host/window/monitor_select.cpp` module: both CMake/wxWidgets and the legacy Visual Studio project, without configuration exclusions. The project `AGENTS.md` makes this a requirement for future Windows GUI targets too. The supplied implementation is copied unchanged; it has no runtime dependency on its source checkout.
+
+The default is monitor 1, the OS primary. Other monitors are numbered by physical desktop position, not unstable enumeration order. **Settings → Startup Monitor** moves the wx window and saves the chosen monitor's stable device ID and fallback number. A fullscreen window remains fullscreen on the selected monitor. If the monitor is disconnected, selection falls back to the configured number, then primary.
+
+Both frontends read:
+
+```ini
+[main]
+starting_monitor=1
+starting_monitor_id=
+```
+
+The wx frontend also accepts `--monitor N` (`-monitor N`) and `--monitor-id ID` (`-monitorid ID`) as session overrides. A numeric override clears the saved ID for that launch. The ID is matched first when provided. Literal `#` separators in saved IDs are preserved by the INI reader. Normal fullscreen entry stays on the window's current monitor.
+
+## Follow-up GUI parity audit
+
+Compared `WindowCode.cpp`, `C64Emu.rc`, Raw Input handling and file-dialog paths against the shared frontend. The following omissions were found and restored:
+
+| Original behavior | Restoration |
+|---|---|
+| Application/window icon | Embedded multi-size icon and Windows executable resource |
+| Startup centering | Selected monitor work-area centering before first Show |
+| Cursor confinement, all mouse buttons, capture title | Windows ClipCursor, left/right/middle/aux clicks, F10 release hint |
+| Linear texture filtering | Bilinear wx image scaling |
+| Fullscreen-exit dimensions | Reapply current PAL/NTSC/scale; remove extra status-bar height |
+| Screensaver/monitor-power and bare-Alt suppression | Windows native-message handling |
+| Existing custom-key identities | Right Alt, keypad decimal/delete, lock/Windows keys, F13–F24, bounded native VK fallback |
+| About version/icon and Alt+/ or Alt+Shift+/ | Restored version 0.3, application icon and accelerators |
+| Successful PRG/disk feedback | Worker notifications; disk directory-load instructions |
+| Missing-ROM animated static | Original palette/pattern without CPU advancement |
+
+All original menu actions, keyboard-to-C64 mapping, F12 RESTORE, F11 warp, video crop/aspect formulas, HLE/LLE selection, joystick presets, reset/eject and INI defaults remain represented. The added status bar, pause/screenshot actions, CLI loading and worker-thread architecture are intentional additions. This audit does not claim physical controller, hotplug/DPI or audible-output verification.
+
+Follow-up evidence: Windows CTest 10/10 (including monitor selection and device-ID persistence); Linux CTest 9/9; legacy Visual Studio Release/x64 build succeeds (16 existing reSID conversion warnings). GUI boot/startup workflows pass on both attached Windows monitors and under Xvfb/Openbox/X11. Checks include selected-monitor placement, right-click confinement/title, native F10 release, custom-key identities, modal cancellation, scale change while fullscreen, exact 576x492 NTSC drawable after fullscreen exit, paused frame invariance and double close. Reports are in `test-output/parity-primary`, `parity-secondary`, and `parity-linux-x11`.
+
+Earlier mixed Xvfb/WSLg-Wayland runs failed the stronger fullscreen geometry assertion. The corrected harness explicitly targets X11; native Wayland fullscreen geometry is not certified by these results.
+
+## Core compatibility fixes (2026-11-09)
+
+After the GUI migration, targeted regressions exposed and now cover:
+
+- CIA TOD reads: return latched tenths before releasing the snapshot, including PAL/NTSC rollover.
+- CIA SDR: input-mode writes no longer schedule fake receive interrupts from Timer A. The subsequent serial work below replaces the original output-completion approximation with a clocked pin/shifter model.
+- Keyboard: resolve the switch matrix in both directions, with released input pull-ups, CIA DDR/timer outputs, joystick grounding and propagation through closed keys. Test all 64 keys forward/reverse and after release.
+- Ultimax VIC mapping: fetch the current cartridge bank's upper 4K of ROMH at VIC $3000-$3FFF in each video bank, and RAM elsewhere (no internal chargen overlay). All normal graphics/sprite fetches use the system memory callback; standalone VIC tests retain their RAM/chargen fallback. Rendered glyph/sprite tests exercise PAL/NTSC, all four video banks, cartridge bank changes and normal mapping restoration.
+
+Hardware references: [MOS 6526 datasheet](https://www.emuverse.ru/downloads/datasheets/peripherals/PIA/6526/mos_6526_cia.pdf), [C64 PLA analysis](https://skoe.de/docs/c64-dissected/pla/c64_pla_dissected_a4ss.pdf), and [VICE VIC fetch mapping](https://github.com/VICE-Team/svn-mirror/blob/main/vice/src/viciisc/vicii-fetch.c). No third-party implementation code was copied for these fixes.
+
+The new CIA and compatibility regressions failed before the changes and pass afterward. Windows Release CTest: 11/11; Linux Release CTest: 10/10. Both shared wx applications and the retained native Windows Release/x64 project build. Real-ROM boot/startup GUI checks and worker lifecycle checks pass on both platforms. Reports are under `test-output/compat-windows`, `compat-linux`, `compat-worker-windows` and `compat-worker-linux`. Linux GUI verification uses Xvfb/Openbox/X11; it does not certify native Wayland or physical hardware. Ultimax coverage uses synthetic rendered patterns, not a claim that every commercial cartridge works.
+
+## Disk surface and CIA serial follow-up (2026-11-09)
+
+G64 mounting now validates track and speed-map bounds before replacing the mounted image, expands packed per-byte speed zones, and honors those zones during reads. Media advancement is independent of the selected drive read divider. Raw writes persist to G64 while preserving unrelated bytes and speed metadata; aliased half-track records stay coherent. The byte writer retains drive-divider pacing, and enabling its write gate clears stale read-SYNC history. The 48-check disk-surface regression uses generated media, including malformed maps, density changes, persistence and aliasing.
+
+CIA serial output now shifts SP on falling CNT edges, clocks bits with Timer A, buffers a following byte, and schedules serial interrupt timing through the existing IRQ pipeline. Serial input samples SP after CNT edges and transfers completed bytes into SDR. Explicit SP/CNT input methods and an open-drain output callback support peripheral wiring. CNT timer modes, reset, stop/restart, direction changes, minimum timer periods and final-bit boundary writes are covered by 362 checks. The stock C64's 1541 IEC bus uses CIA GPIO, not these serial pins; these are separate compatibility improvements.
+
+The serial API uses a defined integer-cycle boundary: external pin changes occur between `execute_cycle()` calls; receive sampling occurs two clocks after a CNT rise. Tests assert cycle traces for that convention and both CIA interrupt variants. This is not hardware certification for arbitrary asynchronous pin phases or every silicon revision. References are the MOS datasheet above and [VICE's CIA timing research](https://github.com/VICE-Team/svn-mirror/blob/main/vice/src/core/ciacore.c); no implementation source was copied.
+
+At this stage the disk reader was still byte-based. The subsequent bitstream work below replaces whole-byte SYNC/noise and adds rotational-phase continuity. Alternate-density writes still do not regenerate physical track lengths or speed maps. No particular protected game was supplied, so generated loading tests do not establish protected-game compatibility.
+
+Final verification: Windows 13/13 and Linux 12/12 CTest cases pass; shared Windows/Linux GUI builds and the retained native Windows Release/x64 build succeed. Real KERNAL/1541 DOS loads of generated D64 and G64 files pass in PAL and NTSC on both platforms, checking all 128 payload bytes. Run `test_disk_load BASE_WITH_ROMS OUTPUT_DIRECTORY` to repeat them. Worker input-release/lifecycle and real-ROM GUI boot/startup/fullscreen smoke tests pass on both platforms. Artifacts are in `test-output/disk-load-final-{windows,linux}`, `disk-cia-worker-{windows,linux}` and `disk-cia-gui-{windows,linux}`. Native Windows compilation reports existing NOMINMAX/conversion warnings.
+
+## Enter-key regression
+
+The wx panel's default dialog keyboard processing consumed Return before the emulation key handler. The emulator canvas now requests `wxWANTS_CHARS`, preserving native key delivery while leaving dialogs and menu accelerators intact.
+
+Run `python tests/gui_keyboard_windows.py EXECUTABLE ROM_DIRECTORY OUTPUT_DIRECTORY` on a Windows desktop. It posts native key messages only to isolated test windows, types `POKE53280,2` through the normal GUI/worker/C64 keyboard path, presses main or keypad Enter, and checks that BASIC executes it by reading the red border. Main Enter failed before the canvas fix; both keys pass afterward. This fills a gap in the earlier smoke checks, which booted/injected programs without typing a BASIC command. Linux's shared GUI build and smoke tests pass, but the native key-message regression is Windows-specific.
+
+## Bit-level disk reader (2026-11-09)
+
+The read path now advances media and read-clock recovery in 16 MHz substeps. Ten consecutive sampled one bits assert SYNC regardless of byte alignment, including across a track wrap. SYNC suppresses byte-ready and resets byte alignment; the first following zero starts the next byte. Density changes affect the sampling clock without changing recorded media speed or replacing otherwise readable data with random whole bytes.
+
+Long regions without recorded transitions produce evolving, reproducible noise transitions after approximately 18–20 microseconds, then at bounded intervals. Clean transitions restore the read amplifier model. This makes weak areas change across revolutions while keeping ordinary GCR stable and leaving disk image bytes untouched. The model approximates analog noise; it is not a measurement of a physical drive's weak-pulse behavior.
+
+Seeks preserve proportional spindle phase across unequal track lengths and per-byte speed maps. Independent review exposed an empty-half-track write that reset spindle phase and a short write-gate pulse that left the byte cursor and phase inconsistent. Both were reproduced with timed SYNC regressions and corrected. Byte-paced writes retain their existing format/alignment limitations: arbitrary bit write splices, variable-density formatting geometry and P64/SCP flux import are not implemented.
+
+Final verification: Windows CTest 14/14; Linux CTest 13/13. The bitstream test makes 44,667 checks, and the surface regression makes 194. Real-ROM PAL/NTSC loads pass for generated D64, ordinary G64 and G64 tracks rotated three bits, on both hosts. SAVE tests use temporary disk copies and verify the directory entry, load address and all 16 payload bytes after motor-off flush. GUI boot/startup/fullscreen and worker lifecycle checks pass on Windows and Linux; native main/keypad Enter tests pass from `x64/Release` with its local ROM directory. Both shared GUI builds and the retained native Windows build succeed. Existing native NOMINMAX/conversion warnings remain.
+
+Artifacts are under `test-output/bitstream-*`; the updated shared Windows binary is `x64/Release/C64Emu.exe`. The keyboard harness now waits for boot progress, labels its windows, captures client painting independently of desktop occlusion, and uses marshalled WM_GETTEXT rather than passing a pointer in a cross-process SB_GETTEXT message. Earlier harness startup/activation/status-query failures are not counted as successful verification; the final labeled release-directory run passed both keys. No commit or game-image modification was made.

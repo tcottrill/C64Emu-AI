@@ -2,11 +2,27 @@
 
 #include "c64_emu.h"
 #include "sys_log.h"
+#ifdef C64_WX
+#include "host/keys.h"
+#include "host/audio/mixer.h"
+#else
 #include "rawinput.h"
 #include "mixer.h"
 #include "FrameLimiter.h"
+#endif
 #include "iniFile.h"
 #include <string>
+#include <thread>
+#include <chrono>
+#include <cstdio>
+
+static std::string rom_directory;
+static bool force_cycle = false;
+static uint64_t frame_count = 0;
+static bool silent_audio = false;
+void App_SetSilent(bool silent) { silent_audio = silent; }
+void App_SetRomDirectory(const std::string& path, bool cycle) { rom_directory = path; force_cycle = cycle; }
+uint64_t App_FrameCount() { return frame_count; }
 
 // =============================================================================
 // INTERNAL STATE (Emulator Side)
@@ -89,6 +105,7 @@ static const JoystickKeyConfig& GetActiveJoyConfig()
 // =============================================================================
 static void ReinitAudioForVideoStandard()
 {
+    if (silent_audio) return;
 	LOG_INFO("ReinitAudio: Starting audio reinit for %d fps", g_video_fps);
 
 	// 1. Stop existing stream
@@ -101,7 +118,7 @@ static void ReinitAudioForVideoStandard()
 	if (g_audio_inited) {
 		mixer_end();
 		g_audio_inited = false;
-		Sleep(50); // Yield to ensure resources release
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
 
 	// 3. Init mixer
@@ -409,8 +426,10 @@ void App_SetVideoStandard(bool pal)
 	ReinitAudioForVideoStandard();
 
 	// Frame limiter depends on FPS
+#ifndef C64_WX
 	FrameLimiter::Shutdown();
 	FrameLimiter::Init((double)g_video_fps);
+#endif
 }
 
 bool App_IsPAL() { return g_video_is_pal; }
@@ -551,11 +570,11 @@ const char* App_GetKeyName(int vk_key)
     
     // Function keys
     if (vk_key >= VK_F1 && vk_key <= VK_F12) {
-        sprintf_s(buf, "F%d", vk_key - VK_F1 + 1);
+        std::snprintf(buf, sizeof(buf), "F%d", vk_key - VK_F1 + 1);
         return buf;
     }
     
-    sprintf_s(buf, "0x%02X", vk_key);
+    std::snprintf(buf, sizeof(buf), "0x%02X", vk_key);
     return buf;
 }
 
@@ -576,6 +595,8 @@ static bool IsJoystickKey(int vk_key)
 
 void UpdateJoystick() {
 	if (!g_c64) return;
+	g_c64->bus.joystick1.reset();
+	g_c64->bus.joystick2.reset();
 
 	g_c64->update_joystick(); // XInput
 
@@ -667,6 +688,12 @@ bool App_Init() {
 
 	g_c64 = new C64System();
 	if (!g_c64) return false;
+    if (!rom_directory.empty()) {
+        g_c64->basic_path = "basic.901226-01.bin";
+        g_c64->kernal_path = "kernal.901227-02.bin";
+        g_c64->chargen_path = "characters.901225-01.bin";
+        g_c64->dos1541_path = "dos1541";
+    }
 
 	// ---------------------------------------------------------------------------
 	// Load persistent settings from ini (replaces hardcoded defaults)
@@ -706,8 +733,8 @@ bool App_Init() {
 	ReinitAudioForVideoStandard();
 
 	// Load ROMs
-	if (!g_c64->init("")) {
-		if (!g_c64->init("roms/")) {
+	if (!g_c64->init(rom_directory)) {
+		if (!rom_directory.empty() || !g_c64->init("roms/")) {
 			LOG_ERROR("ROMs not found");
 			delete g_c64;
 			g_c64 = nullptr;
@@ -723,9 +750,13 @@ bool App_Init() {
 	// first, its register writes reach the VIC early); "-cycle" forces it on.
 	{
 		bool cycle_accurate = get_config_int("CPU", "CycleAccurate", 1) != 0;
+#ifndef C64_WX
 		std::wstring cl = GetCommandLineW();
 		if (cl.find(L"-cycle") != std::wstring::npos || cl.find(L"/cycle") != std::wstring::npos)
 			cycle_accurate = true;
+#else
+        if (force_cycle) cycle_accurate = true;
+#endif
 		g_c64->set_cpu_cycle_accurate(cycle_accurate);
 		LOG_INFO("CPU cycle-accurate mode: %s", cycle_accurate ? "ON" : "off");
 	}
@@ -803,6 +834,7 @@ void App_Update() {
 		int frames = App_WarpActive() ? WARP_MULTIPLIER : 1;
 		for (int i = 0; i < frames; ++i) {
 			g_c64->run_frame();
+            ++frame_count;
 		}
 		// Push only the final frame's audio buffer (it is cleared each frame), so
 		// the mixer gets one buffer per display frame -> fast-forwarded audio.
@@ -840,6 +872,7 @@ void App_Reset() {
 // FILE IO WRAPPERS
 // =============================================================================
 
+#ifndef C64_WX
 void App_LoadRomDialog(HWND hWnd)
 {
 	WCHAR szFile[MAX_PATH] = {};
@@ -938,6 +971,40 @@ void App_LoadDiskDialog(HWND hWnd)
 		}
 	}
 	SetCurrentDirectory(szCurrentDir);
+}
+
+#endif
+
+bool App_LoadRom(const std::string& path) {
+    if (!g_c64 || !g_c64->load_cartridge(path)) return false;
+    App_ReleaseInput();
+    g_c64->reset();
+    return true;
+}
+bool App_LoadPRG(const std::string& path) { return g_c64 && g_c64->load_prg(path, true); }
+bool App_BasicReady() {
+    if (!g_c64) return false;
+    const uint8_t ready[] = {18,5,1,4,25,46};
+    for (int i=0x400; i<=0x7e8-6; ++i)
+        if (std::memcmp(g_c64->bus.ram+i,ready,sizeof(ready))==0) return true;
+    return false;
+}
+bool App_KeyboardReleased() {
+    for (bool key : g_keys) if (key) return false;
+    return !g_c64 || g_c64->bus.keyboard.scan(0)==0xff;
+}
+bool App_LoadDisk(const std::string& path) {
+    if (!g_c64 || !g_c64->mount_d64(path)) return false;
+    g_mounted_disk = path;
+    return true;
+}
+void App_ReleaseInput() {
+    for (int key = 0; key < 256; ++key) App_KeyCallback(key, 0, 0, 0);
+    if (g_c64) {
+        g_c64->bus.keyboard.reset();
+        g_c64->bus.joystick1.reset();
+        g_c64->bus.joystick2.reset();
+    }
 }
 
 void App_EjectCartridge() {

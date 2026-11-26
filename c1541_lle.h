@@ -100,7 +100,11 @@ private:
     void* drive_fiber = nullptr;    // runs cpu_fiber_loop()
     void  init_fibers();
     void  cpu_fiber_loop();         // for(;;) cpu->step6502();  (yields each cycle)
-    static void __stdcall fiber_start(void* p);   // CreateFiber entry -> cpu_fiber_loop()
+#ifdef _WIN32
+    static void __stdcall fiber_start(void* p);
+#else
+    static void fiber_start(void* p);
+#endif
     static bool drive_yield(void* user);   // cpu cycle hook -> SwitchToFiber(main)
 
     void wire_iec_from_via1();   // VIA1 PB -> IEC pulls + ATN in (stub for now)

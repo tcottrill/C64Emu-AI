@@ -1,0 +1,113 @@
+#include "worker.h"
+#include "iniFile.h"
+#include "host/audio/mixer.h"
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <stdexcept>
+
+namespace frontend {
+Worker::~Worker() { post({Action::Stop}); join(); }
+void Worker::start(Options options) { thread_=std::thread(&Worker::run,this,std::move(options)); }
+void Worker::join() { if(thread_.joinable()) thread_.join(); }
+void Worker::post(Command command) {
+    if(command.action==Action::Stop) stop_=true;
+    { std::lock_guard<std::mutex> lock(mutex_); commands_.push_back(std::move(command)); }
+    wake_.notify_one();
+}
+Snapshot Worker::snapshot() { std::lock_guard<std::mutex> lock(mutex_); return snapshot_; }
+void Worker::run(Options options) {
+    Snapshot state;
+    bool active=true, paused=false, audio_paused=false;
+    try {
+        SetIniFile(options.config.c_str());
+        state.scale=std::clamp(get_config_int("Display","Scale",3),1,4);
+        App_SetRomDirectory(options.roms,options.cycle);
+        App_SetSilent(options.silent);
+        state.loaded=App_Init();
+        if(!state.loaded) { state.error="Cannot load C64 ROMs. Check the ROM directory (BASIC, KERNAL and characters)."; ++state.error_revision; }
+        auto load=[&](Action action,const std::string& path,bool notify=true) {
+            state.notice.clear();
+            bool ok=action==Action::Cart ? App_LoadRom(path) : action==Action::Prg ? App_LoadPRG(path) : App_LoadDisk(path);
+            state.error=ok ? "" : "Unable to load: "+path;
+            ++state.error_revision;
+            if(ok&&notify&&(action==Action::Prg||action==Action::Disk)) {
+                state.notice=action==Action::Prg ? "PRG loaded. Type RUN and press ENTER if needed." : "Disk mounted. Use LOAD\"$\",8 to list.";
+                ++state.notice_revision;
+            }
+        };
+        // Startup execution precedes interactive readiness and housekeeping.
+        if(state.loaded && !options.startup.empty() && !stop_) {
+            auto ext=std::filesystem::u8path(options.startup).extension().string();
+            std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return char(std::tolower(c));});
+            if(ext==".prg") {
+                for(int frame=0;frame<600&&!stop_&&!App_BasicReady();++frame)App_Update();
+                if(!stop_&&!App_BasicReady()) {state.error="BASIC did not become ready for startup PRG.";++state.error_revision;}
+            }
+            if(!stop_&&state.error.empty())load(ext==".prg" ? Action::Prg : (ext==".d64" || ext==".g64") ? Action::Disk : Action::Cart, options.startup,false);
+        }
+        state.ready=true;
+        auto deadline=std::chrono::steady_clock::now();
+        while(!stop_) {
+            std::deque<Command> pending;
+            { std::lock_guard<std::mutex> lock(mutex_); pending.swap(commands_); }
+            for(const auto& c:pending) {
+                if(stop_) break;
+                switch(c.action) {
+                case Action::Stop: break;
+                case Action::Key: if(active && !paused) App_KeyCallback(c.value,0,c.extra,0); break;
+                case Action::Release: App_ReleaseInput(); break;
+                case Action::Active: active=c.value!=0; App_ReleaseInput(); break;
+                case Action::Pause: paused=c.value!=0; App_ReleaseInput(); break;
+                case Action::Reset: App_ReleaseInput(); App_Reset(); break;
+                case Action::Cart: case Action::Prg: case Action::Disk: load(c.action,c.path); break;
+                case Action::Eject: App_ReleaseInput(); App_EjectCartridge(); break;
+                case Action::Pal: App_ReleaseInput(); App_SetVideoStandard(c.value!=0); break;
+                case Action::Drive: App_SetDriveMode(c.value!=0); break;
+                case Action::Port: App_ReleaseInput(); App_SetJoystickPort(c.value); break;
+                case Action::Scheme: App_ReleaseInput(); App_SetJoystickKeyScheme(JoystickKeyScheme(c.value)); break;
+                case Action::Custom: App_ReleaseInput(); App_SetJoystickKeys(c.keys); break;
+                case Action::Scale: state.scale=std::clamp(c.value,1,4); set_config_int("Display","Scale",state.scale); break;
+                case Action::Warp: App_ToggleWarp(); break;
+                case Action::Monitor:
+                    set_config_int("main","starting_monitor",c.value);
+                    set_config_string("main","starting_monitor_id",c.path.c_str());
+                    break;
+                }
+            }
+            if(stop_) break;
+            state.paused=paused || !active;
+            if(state.paused!=audio_paused && !options.silent) {
+                if(state.paused) { pause_audio(); mixer_flush(); }
+                else restore_audio();
+                audio_paused=state.paused;
+            }
+            const auto now=std::chrono::steady_clock::now();
+            const bool due=now>=deadline;
+            if(state.loaded && !state.paused && due) App_Update();
+            state.pal=App_IsPAL(); state.lle=App_IsDriveLLE(); state.lle_available=App_DriveLLEAvailable();
+            state.port=App_GetJoystickPort(); state.scheme=App_GetJoystickKeyScheme(); state.keys=App_GetJoystickKeys();
+            state.frames=App_FrameCount(); state.warp=App_WarpActive();
+            state.basic_ready=App_BasicReady();
+            state.keyboard_released=App_KeyboardReleased();
+            if(!state.frame || (!state.paused && due)) {
+                auto frame=std::make_shared<Frame>();
+                if(auto pixels=App_GetDisplayBuffer()) std::copy_n(pixels,frame->pixels.size(),frame->pixels.begin());
+                else {
+                    static const uint32_t palette[]={0xFF000000,0xFFFFFFFF,0xFF880000,0xFFAAFFEE,0xFFCC44CC,0xFF00CC55,0xFF0000AA,0xFFEEEE77,0xFFDD8855,0xFF664400,0xFFFF7777,0xFF333333,0xFF777777,0xFFAAFF66,0xFF0088FF,0xFFBBBBBB};
+                    for(int y=0;y<262;++y)for(int x=0;x<384;++x)frame->pixels[y*384+x]=palette[((x^y)+state.revision)&15];
+                }
+                state.frame=std::move(frame);
+            }
+            ++state.revision;
+            { std::lock_guard<std::mutex> lock(mutex_); snapshot_=state; }
+            if(due) deadline=std::max(deadline+std::chrono::microseconds(1000000/App_GetFPS()),std::chrono::steady_clock::now());
+            std::unique_lock<std::mutex> lock(mutex_);
+            wake_.wait_until(lock,deadline,[&]{return stop_ || !commands_.empty();});
+        }
+    } catch(const std::exception& e) { state.error=e.what(); }
+    App_Shutdown();
+    state.done=true;
+    { std::lock_guard<std::mutex> lock(mutex_); snapshot_=state; }
+}
+}

@@ -28,16 +28,14 @@ public:
     // --- Head / rotation model (Task C) -------------------------------------
     void set_track(int track);            // 1-based; positions head and builds GCR
     void step(int dir);                   // +1 / -1 half-track (stepper motor)
-    // Drive read-clock divider from VIA2 PB5/PB6 (0-3). This sets the byte rate
-    // the shifter runs at; if it doesn't match the speed the flux was written
-    // with, reads deliver noise (protections check both effects).
+    // Drive read-clock divider, independent of media advancement.
     void set_density(int d) { density = d & 3; }
     int  current_track() const { return half_track / 2; }
     static int cycles_per_byte(int track);     // drive cycles between GCR bytes
     static int track_capacity(int track);      // raw GCR bytes/track so 1 rev = ~200000 cycles (300 rpm)
-    bool tick_surface();                  // advance 1 drive cycle; true when a NEW byte appears
+    bool tick_surface(bool writing = false); // 16 reference clocks (1 drive cycle); byte-ready event
     uint8_t current_byte() const { return cur_byte; }
-    bool sync_active() const;             // true while a sync mark ($FF run) is under the head
+    bool sync_active() const;             // ten consecutive sampled one bits; independent of byte alignment
 
     // --- Write-back (SAVE) ---
     void write_byte_at_head(uint8_t b);   // overwrite the GCR byte just passed under the head
@@ -45,10 +43,13 @@ public:
     bool flush_to_file();                 // write the image back to the host .d64 (if changed)
     bool dirty() const { return track_dirty || image_dirty; }
 private:
-    void rebuild_current_track();
+    void rebuild_current_track(bool preserve_phase = true);
     bool decode_track_to_image(int track);   // GCR track -> sectors (inverse of build)
     bool load_g64(const std::vector<uint8_t>& data);   // parse a .g64 raw-GCR image
     int  cur_cpb() const;                    // drive cycles per GCR byte for the current (half-)track
+    void reset_reader();
+    bool sample_bit(bool one);
+    uint32_t next_noise();
     std::vector<uint8_t> image;
     std::vector<uint8_t> error_info;     // FDC error code per absolute sector (empty = no error info)
     std::string image_path;              // host file, for flushing writes back
@@ -63,16 +64,25 @@ private:
     int  density = -1;                   // drive divider 0-3; -1 = not driven (standalone
                                          // GCRDisk use, e.g. tests): follow the written speed
     int  written_speed() const;          // speed zone of the flux under the head (0-3)
-    uint32_t noise_lfsr = 0x2545F491;    // deterministic pseudo-noise for unformatted /
-                                         // wrong-density reads (real head amp reads garbage)
+    uint32_t noise_lfsr = 0x2545F491;    // reproducible read-amplifier noise; evolves across revolutions
     std::vector<uint8_t> cur_track_gcr;
+    std::vector<uint32_t> track_prefix;     // cumulative 16 MHz clocks at each byte boundary
+    uint32_t track_clocks = 3200000, rotation_clock = 0;
     // --- .g64 raw-GCR image (per half-track, index = half_track-2) ---
     bool g64 = false;
     std::vector<std::vector<uint8_t>> g64_track;   // raw GCR for each half-track (empty = unformatted)
-    std::vector<uint8_t> g64_spd;                  // speed zone 0..3 per half-track
+    std::vector<std::vector<uint8_t>> g64_spd;    // expanded speed zone per byte
+    std::vector<uint32_t> g64_offsets;           // original track data locations
+    std::vector<uint8_t> g64_image;              // preserve headers/maps/unused data on writes
     int  cur_ht = 36;                              // half-track currently held in cur_track_gcr
     size_t head_pos = 0;
     int  cycle_accum = 0;
+    int head_bit = 0;                       // MSB-first bit within head_pos
+    int media_phase = 0;                    // 16 MHz clocks into this recorded bit cell
+    int read_period = 56, read_countdown = 56;
+    int weak_countdown = 288;               // clocks before noise may produce a transition
+    bool read_one = false, was_writing = false;
+    uint16_t read_shift = 0;                 // last ten sampled bits (SYNC detector)
+    int read_bits = 0;                      // byte counter held reset by SYNC
     uint8_t cur_byte = 0x55;
-    uint8_t prev_byte = 0x55;
 };

@@ -110,6 +110,48 @@ static void test_pb6_toggle() {
 }
 
 static void run_all() {
+    // Hours captures all four digits until AFTER the tenths read.
+    for (int pal = 0; pal < 2; ++pal) {
+        Rig r;
+        r.cia.write(CIA_6526::CRA, pal ? 0x80 : 0);
+        r.cia.write(CIA_6526::TOD_HR, 1);
+        r.cia.write(CIA_6526::TOD_SEC, 0x59);
+        r.cia.write(CIA_6526::TOD_10TH, 9);
+        CHECK_EQ(r.cia.read(CIA_6526::TOD_HR), 1);
+        for (int i = 0; i < (pal ? 5 : 6); ++i) r.cia.tod_tick();
+        CHECK_EQ(r.cia.read(CIA_6526::TOD_SEC), 0x59);
+        CHECK_EQ(r.cia.read(CIA_6526::TOD_MIN), 0);
+        CHECK_EQ(r.cia.read(CIA_6526::TOD_10TH), 9);
+        CHECK_EQ(r.cia.read(CIA_6526::TOD_10TH), 0);
+        CHECK_EQ(r.cia.read(CIA_6526::TOD_MIN), 1);
+    }
+    // SDR writes in input mode must not manufacture received bytes/interrupts.
+    for (int model = 0; model < 2; ++model) {
+        Rig r;
+        r.cia.set_new_model(model != 0);
+        r.cia.write(CIA_6526::ICR, 0x88);
+        r.cia.write(CIA_6526::TALO, 2);
+        r.cia.write(CIA_6526::TAHI, 0);
+        r.cia.write(CIA_6526::CRA, 1);
+        r.cia.write(CIA_6526::SDR, 0x55);
+        r.step(100);
+        CHECK(!r.irq);
+        CHECK_EQ(r.cia.read(CIA_6526::ICR) & 8, 0);
+        // Switching to output must not transmit that input-mode write.
+        r.cia.write(CIA_6526::CRA, 0x41);
+        r.step(100);
+        CHECK_EQ(r.cia.read(CIA_6526::ICR) & 8, 0);
+        r.cia.write(CIA_6526::SDR, 0xaa);
+        r.step(100);
+        CHECK(r.irq);
+        CHECK_EQ(r.cia.read(CIA_6526::ICR) & 8, 8);
+        // Abandon an in-progress transfer when returning to input mode.
+        r.cia.write(CIA_6526::SDR, 0x33);
+        r.step(3);
+        r.cia.write(CIA_6526::CRA, 1);
+        r.step(100);
+        CHECK_EQ(r.cia.read(CIA_6526::ICR) & 8, 0);
+    }
     test_start_delay_and_period();
     test_icr_and_irq_delay();
     test_icr_read_in_underflow_cycle();

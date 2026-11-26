@@ -42,10 +42,11 @@ For more information, please refer to < https://unlicense.org/>
 #include <fstream>
 #include <sstream>
 #include <algorithm>
+#include <filesystem>
 
 #define MAX_INI 255
 
-static char m_szFileName[MAX_INI] = { 0 };
+static std::string m_szFileName;
 
 struct IniEntry {
     std::string key;
@@ -57,18 +58,19 @@ struct IniEntry {
 static std::map<std::string, std::vector<IniEntry>> ini_data;
 
 static std::string trim(const std::string& s) {
-    size_t start = s.find_first_not_of("");
-    size_t end = s.find_last_not_of("");
+    size_t start = s.find_first_not_of(" \t\r\n");
+    size_t end = s.find_last_not_of(" \t\r\n");
     return (start == std::string::npos) ? "" : s.substr(start, end - start + 1);
 }
 
 void LoadIniFile() {
     ini_data.clear();
-    std::ifstream file(m_szFileName);
+    std::ifstream file(std::filesystem::u8path(m_szFileName));
     if (!file.is_open()) return;
 
     std::string line, section;
     while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         std::string trimmed = trim(line);
         if (trimmed.empty() || trimmed[0] == ';' || trimmed[0] == '#') {
             ini_data[section].push_back({ "", "", line, true });
@@ -88,6 +90,9 @@ void LoadIniFile() {
 
                 // Strip inline comment in value (look for ';' or '#')
                 size_t comment_pos = value.find_first_of(";#");
+                // DisplayConfig device IDs contain literal '#' separators.
+                if (section == "main" && key == "starting_monitor_id")
+                    comment_pos = value.find(';');
                 if (comment_pos != std::string::npos)
                     value = value.substr(0, comment_pos);
 
@@ -111,7 +116,7 @@ void LoadIniFile() {
 }
 
 void SaveIniFile() {
-    std::ofstream file(m_szFileName);
+    std::ofstream file(std::filesystem::u8path(m_szFileName));
     for (const auto& sec : ini_data) {
         if (!sec.first.empty())
             file << "[" << sec.first << "]\n";  // newline after section
@@ -128,7 +133,7 @@ void SaveIniFile() {
 }
 
 void SetIniFile(const char* szFileName) {
-    strncpy_s(m_szFileName, MAX_INI, szFileName, _TRUNCATE);
+    m_szFileName = szFileName;
     LoadIniFile();
 }
 
@@ -174,7 +179,7 @@ bool get_config_bool(const char* section, const char* key, bool defval) {
 char* get_config_string(const char* section, const char* key, const char* defval) {
     std::string val = get_value(section, key, defval);
     char* res = new char[val.size() + 1];
-    strcpy_s(res, val.size() + 1, val.c_str());
+    std::memcpy(res, val.c_str(), val.size() + 1);
 
     // Caller must delete[] the returned pointer!
     return res;

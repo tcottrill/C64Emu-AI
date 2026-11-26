@@ -5,7 +5,11 @@
 // =============================================================================
 
 #include "commodore64.h"
+#ifdef _WIN32
 #include "joystick.h"
+#else
+#include "host/input/joystick.h"
+#endif
 #include "sys_log.h"
 #include <cstring>
 #include <fstream>
@@ -157,6 +161,19 @@ uint8_t C64Keyboard::scan(uint8_t row_select) {
 	return result;
 }
 
+void C64Keyboard::resolve_pins(uint8_t& rows, uint8_t& cols) const {
+	// Closed keys connect the two ports in either direction. Propagate low
+	// levels until stable, including joystick grounding and multi-key ghosting.
+	uint8_t old_rows, old_cols;
+	do {
+		old_rows = rows; old_cols = cols;
+		for (int row = 0; row < 8; ++row) {
+			if (!(rows & (1 << row))) cols &= matrix[row];
+			if ((uint8_t)~cols & (uint8_t)~matrix[row]) rows &= ~(1 << row);
+		}
+	} while (rows != old_rows || cols != old_cols);
+}
+
 // =============================================================================
 // C64 Joystick Implementation
 // =============================================================================
@@ -194,6 +211,19 @@ C64Bus::C64Bus() {
 
 	// Setup VIC memory pointers
 	vic.set_memory(ram, char_rom, color_ram);
+	// The VIC has its own PLA view, independent of the CPU's $0001 port.
+	// In Ultimax, ROMH's upper 4K replaces the top of every VIC bank;
+	// all remaining VIC addresses see RAM, including the chargen windows.
+	vic.memory_read_callback = [this](uint16_t addr) -> uint8_t {
+		if (exrom && !game) {
+			if ((addr & 0x3fff) >= 0x3000)
+				return cart_rom_h[size_t(cart_state.current_bank) * CART_BANK_SIZE +
+					0x1000 + (addr & 0xfff)];
+			return ram[addr];
+		}
+		if ((addr & 0x7000) == 0x1000) return char_rom[addr & 0xfff];
+		return ram[addr];
+	};
 	// HLE drive needs a back-pointer to the bus, or check_traps() bails on its
 	// first line (!bus) and never intercepts the KERNAL -> "DEVICE NOT PRESENT".
 	disk.set_bus(this);
@@ -325,7 +355,7 @@ void C64Bus::update_cpu_irq() {
 }
 
 bool C64Bus::load_rom(const std::string& path, uint8_t* dest, size_t size) {
-	std::ifstream file(path, std::ios::binary);
+	std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
 	if (!file.is_open()) {
 		LOG_ERROR("Failed to load ROM: %s", path.c_str());
 		return false;
@@ -543,17 +573,17 @@ uint8_t C64Bus::read_io(uint16_t addr) {
 	// CIA1 ($DC00-$DCFF, mirrored)
 	if (addr >= 0xDC00 && addr <= 0xDCFF) {
 		uint8_t reg = addr & 0x0F;
-		if (reg == CIA_6526::PRB) {
-			uint8_t row_select = cia1.get_port_a_output();
-			uint8_t kb_cols = keyboard.scan(row_select);
-			uint8_t joy1 = joystick1.read();
-			// Through the CIA so DDRB and the timer outputs on PB6/PB7 apply.
-			cia1.set_port_b_input(kb_cols & joy1);
-			return cia1.read(reg);
-		}
-		if (reg == CIA_6526::PRA) {
-			uint8_t joy2 = joystick2.read();
-			return cia1.read(reg) & joy2;
+		if (reg == CIA_6526::PRA || reg == CIA_6526::PRB) {
+			// Start with released external inputs: retaining a previous scan's
+			// lows would latch keys after release or a change of scan direction.
+			cia1.set_port_a_input(0xff);
+			cia1.set_port_b_input(0xff);
+			uint8_t rows = cia1.get_port_a_output() & joystick2.read();
+			uint8_t cols = cia1.get_port_b_output() & joystick1.read();
+			keyboard.resolve_pins(rows, cols);
+			// Seed levels already include DDRs and timer overrides. Read pin
+			// levels, including external lows on pins configured as outputs.
+			return reg == CIA_6526::PRA ? rows : cols;
 		}
 		return cia1.read(reg);
 	}
@@ -871,7 +901,7 @@ void C64Bus::reset() {
 
 bool C64Bus::load_prg(const std::string& path, bool autorun)
 {
-	std::ifstream file(path, std::ios::binary);
+	std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
 	if (!file.is_open())
 		return false;
 
@@ -1025,7 +1055,7 @@ bool C64Bus::load_cartridge(const std::string& path) {
 // =============================================================================
 
 bool C64Bus::load_cartridge_crt(const std::string& path) {
-	std::ifstream file(path, std::ios::binary);
+	std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
 	if (!file.is_open()) {
 		LOG_ERROR("Failed to open cartridge: %s", path.c_str());
 		return false;
@@ -1209,7 +1239,7 @@ bool C64Bus::load_cartridge_crt(const std::string& path) {
 // load_cartridge_bin - Load raw .BIN/.ROM cartridge
 // =============================================================================
 bool C64Bus::load_cartridge_bin(const std::string& path, CartridgeType type) {
-	std::ifstream file(path, std::ios::binary | std::ios::ate);
+	std::ifstream file(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
 	if (!file.is_open()) {
 		LOG_ERROR("Failed to open: %s", path.c_str());
 		return false;

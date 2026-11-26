@@ -59,7 +59,8 @@ static void run_all() {
         disk.set_track(18);
         int bytes = 0, syncs2 = 0;
         for (int c = 0; c < 200000; ++c) {
-            if (disk.tick_surface()) { bytes++; if (disk.sync_active()) syncs2++; }
+            if (disk.tick_surface()) bytes++;
+            if (disk.sync_active()) syncs2++; // SYNC suppresses byte-ready
         }
         CHECK(bytes > 100);     // bytes appeared at the zone-2 rate (~7000 in 200k cycles)
         CHECK(syncs2 > 0);      // sync marks observed during rotation

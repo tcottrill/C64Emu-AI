@@ -8,6 +8,9 @@
 
 #include <stdio.h>
 #include <cstring> // Required for memcpy
+#ifndef _WIN32
+#define sprintf_s snprintf
+#endif
 #include "cpu_6502.h"
 #include "sys_log.h"
 

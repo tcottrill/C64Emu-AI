@@ -1,0 +1,2 @@
+// Keep Explorer's executable icon consistent with the shared wx window icon.
+1 ICON "../c64_emulator.ico"

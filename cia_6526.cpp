@@ -85,8 +85,15 @@ void CIA_6526::reset() {
 	tod_divider = 0;
 
 	sdr = 0;
-	sdr_count = 0;
-	sdr_pending = false;
+	tx_shift = tx_buffer = rx_shift = 0;
+	tx_edges = rx_bits = rx_edges = 0;
+	tx_buffered = false;
+	tx_load_pipe = tx_clock_pipe = serial_irq_pipe = 0;
+	rx_sample_delay = 0;
+	cnt_rise_pending = ta_underflow_previous = serial_force_finish = false;
+	cnt_history = 0x0f;
+	serial_pins(true, true);
+	set_int(false);
 }
 
 void CIA_6526::set_port_a_input(uint8_t value) {
@@ -189,8 +196,11 @@ uint8_t CIA_6526::read(uint8_t reg) {
 		return (tb.cnt >> 8) & 0xFF;
 
 	case TOD_10TH:
-		tod_latched = false;  // Reading 10ths unlatches
-		return tod_latched ? tod_latch[0] : tod_10th;
+	{
+		const uint8_t value = tod_latched ? tod_latch[0] : tod_10th;
+		tod_latched = false;  // Release the snapshot AFTER returning its last digit.
+		return value;
+	}
 
 	case TOD_SEC:
 		return tod_latched ? tod_latch[1] : tod_sec;
@@ -341,8 +351,7 @@ void CIA_6526::write(uint8_t reg, uint8_t data) {
 
 	case SDR:
 		sdr = data;
-		sdr_pending = true;
-		sdr_count = 8;
+		if (cra & 0x40) tx_load_pipe |= 2; // CPU write -> shifter, two clocks
 		break;
 
 	case ICR:
@@ -367,6 +376,9 @@ void CIA_6526::write(uint8_t reg, uint8_t data) {
 		break;
 
 	case CRA:
+		if ((data ^ cra) & 0x40) {
+			serial_direction_change((data & 0x40) != 0);
+		}
 		if ((data & 0x01) && !(cra & 0x01)) ta.toggle = true;   // start sets the toggle line
 		ta.set_ctrl(data);
 		cra = data & 0xEF;  // Bit 4 is strobe (force load)
@@ -390,6 +402,12 @@ void CIA_6526::execute_cycle() {
 	// The ICR-read marker refers to the previous cycle's access.
 	const bool read_prev = icr_read_last_cycle;
 	icr_read_last_cycle = false;
+	// CNT edges use the same timer pipeline as the existing TA->TB cascade.
+	if (cnt_rise_pending) {
+		if (cra & 0x20) ta.state |= T_STEP;
+		if ((crb & 0x60) == 0x20) tb.state |= T_STEP;
+		cnt_rise_pending = false;
+	}
 
 	ta.step();
 	if (ta.underflow) {
@@ -401,7 +419,8 @@ void CIA_6526::execute_cycle() {
 	// Cascade: a timer A underflow is one pulse into timer B's step input,
 	// seen by B's state machine from the next cycle on (VICE: cia_do_step_tb
 	// runs after timer B was brought up to the underflow cycle).
-	if (ta.underflow && (crb & 0x40) && tb.running()) tb.state |= T_STEP;
+	if (ta.underflow && (crb & 0x40) && tb.running() &&
+		(!(crb & 0x20) || (cnt_input && cnt_output))) tb.state |= T_STEP;
 	if (tb.underflow) {
 		set_irq_flag(IM_TB);
 		tb.toggle = !tb.toggle;
@@ -418,12 +437,7 @@ void CIA_6526::execute_cycle() {
 		if (port_b_callback) port_b_callback(get_port_b_output(), ddrb);
 	}
 
-	// Serial port: the shift register interrupt after 8 timer A underflows is
-	// not modeled (the C64 does not use SP/CNT); flag it once per write so
-	// software waiting for it does not hang.
-	if (sdr_pending && ta.underflow) {
-		if (--sdr_count <= 0) { sdr_pending = false; set_irq_flag(IM_SDR); }
-	}
+	serial_cycle();
 
 	// Hold the read marker for the ICR read that happens in THIS cycle's CPU
 	// access: run_ifr_cycle for the new model looks at the previous cycle.
@@ -433,6 +447,91 @@ void CIA_6526::execute_cycle() {
 		run_ifr_cycle();
 		icr_read_last_cycle = save;
 	}
+}
+
+// Serial timing uses the same before-CPU-access clock boundary as the timers.
+// MOS 6526: MSB first, two CNT edges per bit, one-byte transmit buffer.
+// Internal delays are expressed as clock pipelines, not byte completion guesses.
+void CIA_6526::serial_pins(bool sp, bool cnt) {
+	if (sp == sp_output && cnt == cnt_output) return;
+	bool rise = !cnt_output && cnt && cnt_input;
+	sp_output = sp; cnt_output = cnt;
+	if (rise) cnt_rise_pending = true;
+	if (serial_output_callback) serial_output_callback(sp, cnt);
+}
+
+void CIA_6526::set_cnt_input(bool high) {
+	if (cnt_input == high) return;
+	bool rise = !cnt_input && high && cnt_output;
+	cnt_input = high;
+	if (!(cra & 0x40) && cnt_output) {
+		if (!high && !rx_edges) rx_edges = 16;
+		if (rx_edges) --rx_edges;
+	}
+	if (rise) {
+		cnt_rise_pending = true;
+		if (!(cra & 0x40)) rx_sample_delay = 2;
+	}
+}
+
+void CIA_6526::serial_direction_change(bool output) {
+	// Changing direction during a partial byte can generate an SDR flag even
+	// though no complete byte went over the wire (6526 direction-switch quirk).
+	const unsigned remaining = (cra & 0x40) ? tx_edges : rx_edges;
+	if ((remaining > 1 && remaining < 15) ||
+		(remaining == 15 && !(cnt_history & 4)))
+		serial_irq_pipe |= 2;
+	if (!output) {
+		serial_force_finish = (cnt_history & 6) != 6 ||
+			(tx_edges != 2 && (tx_clock_pipe & 1) && !(tx_clock_pipe & 2));
+	} else if (serial_force_finish) {
+		serial_irq_pipe |= 2;
+		serial_force_finish = false;
+	}
+	tx_edges = rx_bits = rx_edges = 0;
+	tx_buffered = false;
+	tx_load_pipe = tx_clock_pipe = 0;
+	rx_sample_delay = 0;
+	serial_pins(true, true);
+}
+
+void CIA_6526::serial_cycle() {
+	const bool clock_edge = (tx_clock_pipe & 1) != 0;
+	const bool load = (tx_load_pipe & 1) != 0;
+	const bool irq = (serial_irq_pipe & 1) != 0;
+	tx_clock_pipe >>= 1; tx_load_pipe >>= 1; serial_irq_pipe >>= 1;
+	if (irq) set_irq_flag(IM_SDR);
+
+	if (cra & 0x40) {
+		// Suppress repeated zero-latch underflows without an intervening low
+		// timer-output cycle; otherwise CNT would exceed the chip's max rate.
+		if (ta.underflow && !ta_underflow_previous && tx_edges) tx_clock_pipe |= 2;
+		if (load) {
+			if (!tx_edges) { tx_shift = sdr; tx_edges = 16; }
+			else { tx_buffer = sdr; tx_buffered = true; }
+		}
+		if (clock_edge && tx_edges) {
+			--tx_edges;
+			if (tx_edges & 1) {
+				serial_pins((tx_shift & 0x80) != 0, false);
+				if (tx_edges == 1) serial_irq_pipe |= 2;
+			} else {
+				serial_pins(sp_output, true);
+				tx_shift <<= 1;
+				if (!tx_edges && tx_buffered) {
+					tx_shift = tx_buffer; tx_edges = 16; tx_buffered = false;
+				}
+			}
+		}
+	} else if (rx_sample_delay && --rx_sample_delay == 0) {
+		rx_shift = (uint8_t)((rx_shift << 1) | (sp_input ? 1 : 0));
+		if (++rx_bits == 8) {
+			sdr = rx_shift; rx_bits = 0;
+			set_irq_flag(IM_SDR);
+		}
+	}
+	ta_underflow_previous = ta.underflow;
+	cnt_history = (uint8_t)(((cnt_history << 1) | (cnt_output ? 1 : 0)) & 15);
 }
 
 // =============================================================================

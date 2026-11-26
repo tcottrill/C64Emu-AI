@@ -33,3 +33,5 @@ x64/Release/games/
 # Local tooling state
 .claude/
 *.user
+/build/
+/test-output/

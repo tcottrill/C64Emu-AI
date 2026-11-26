@@ -47,7 +47,7 @@ C1541HLE::C1541HLE() {}
 void C1541HLE::set_bus(C64Bus* bus_ptr) { this->bus = bus_ptr; }
 
 bool C1541HLE::mount_d64(const std::string& path) {
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file(fs::u8path(path), std::ios::binary);
     if (!file.is_open()) { 
         LOG_ERROR("[1541] Failed to open D64: %s", path.c_str()); 
         return false; 
@@ -1603,7 +1603,7 @@ void C1541HLE::flush_to_disk() {
         LOG_INFO("[1541] flush_to_disk: No path set, skipping");
         return;
     }
-    std::ofstream o(d64_path, std::ios::binary | std::ios::trunc);
+    std::ofstream o(fs::u8path(d64_path), std::ios::binary | std::ios::trunc);
     if (o.is_open()) {
         o.write((char*)disk_data.data(), disk_data.size());
         LOG_INFO("[1541] flush_to_disk: Wrote %zu bytes to '%s'", disk_data.size(), d64_path.c_str());

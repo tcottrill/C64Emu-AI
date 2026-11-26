@@ -1,9 +1,15 @@
 #include "c1541_lle.h"
 #include <fstream>
 #include <cstring>
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#else
+#include "host/fiber_linux.h"
+#define __stdcall
+#endif
+#include <filesystem>
 
 // Static memory handler wrappers route through pUserArea -> C1541*.
 static uint8_t drive_read(unsigned int addr, MemoryReadByte* self) {
@@ -28,10 +34,10 @@ C1541::C1541() {
     cpu->mame_memory_handling(true);   // force handler path, not flat MEM
 }
 
-C1541::~C1541() { delete cpu; }
+C1541::~C1541() { if (drive_fiber) DeleteFiber(drive_fiber); delete cpu; }
 
 bool C1541::load_rom(const std::string& path) {
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
     if (!f) return false;
     std::streamsize n = f.tellg();
     f.seekg(0);
@@ -154,7 +160,7 @@ void C1541::tick() {
 
     bool byte_ready = false;
     if (motor && disk.mounted())
-        byte_ready = disk.tick_surface();          // advance surface; true on new GCR byte
+        byte_ready = disk.tick_surface(writing);   // read media / write-divider clock
 
     if (writing) {
         // Capture the DOS-written byte onto the track instead of presenting a read.

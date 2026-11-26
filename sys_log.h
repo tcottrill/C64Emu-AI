@@ -34,6 +34,7 @@
 #define SYS_LOG_H
 
 #include <string>
+#define LOG_WARN(...) LOG_INFO(__VA_ARGS__)
 
 #define LOG_WITH_TIMESTAMP
 

@@ -120,7 +120,7 @@ static void run_all() {
     int got = 0;                                 // rotate two bytes under the head
     for (int c = 0; c < 200 && got < 2; ++c) if (disk.tick_surface()) got++;
     CHECK_EQ(got, 2);
-    disk.write_byte_at_head(0x55);               // dirty the track (sync byte -> gap, no sector change)
+    disk.write_byte_at_head(0x55);               // dirty a header byte, without changing sector payloads
     disk.flush_track();
     CHECK(disk.flush_to_file());
     { FILE* f = std::fopen(tmp, "rb");

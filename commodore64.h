@@ -165,6 +165,7 @@ public:
 	void key_down(uint8_t key_code);
 	void key_up(uint8_t key_code);
 	uint8_t scan(uint8_t row_select);
+	void resolve_pins(uint8_t& rows, uint8_t& cols) const;
 private:
 	uint8_t matrix[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 };
@@ -295,10 +296,10 @@ public:
 	cpu_6502* cpu = nullptr;
 	MemoryReadByte read_handlers[2];
 	MemoryWriteByte write_handlers[2];
-	std::string basic_path = "roms\\basic.901226-01.bin";
-	std::string kernal_path = "roms\\kernal.901227-02.bin";
-	std::string chargen_path = "roms\\characters.901225-01.bin";
-	std::string dos1541_path = "roms\\dos1541";
+	std::string basic_path = "roms/basic.901226-01.bin";
+	std::string kernal_path = "roms/kernal.901227-02.bin";
+	std::string chargen_path = "roms/characters.901225-01.bin";
+	std::string dos1541_path = "roms/dos1541";
 	int mixer_channel_id = 0;
 	bool video_is_pal = false;
 
