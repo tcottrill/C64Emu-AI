@@ -148,7 +148,7 @@ if(NOT WIN32)
   target_link_libraries(c64_glew PUBLIC OpenGL::EGL)
 endif()
 
-set(sources frontend/app.cpp frontend/about.cpp frontend/image.cpp frontend/gl_view.cpp)
+set(sources frontend/app.cpp frontend/about.cpp frontend/image.cpp frontend/gl_view.cpp frontend/tv_dialog.cpp)
 # PNGs compiled in as byte arrays: the app icon at 256 px (made by tools/make-icons.py),
 # which appIconImage scales for the window and About box, and the Ko-fi cup logo for the
 # Ko-fi button (the rest of the button is drawn).

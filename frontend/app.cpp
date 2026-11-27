@@ -1,5 +1,7 @@
 #include "gl_view.h"      // pulls in glew.h, which must precede wx's GL headers
+#include "tv_dialog.h"
 #include <wx/wx.h>
+#include <wx/display.h>
 #include <wx/glcanvas.h>
 #include <wx/stdpaths.h>
 #include <wx/filename.h>
@@ -10,6 +12,8 @@
 #include <wx/dirdlg.h>
 #include <wx/config.h>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <memory>
 #include "ui.h"
 #include "worker.h"
@@ -33,7 +37,7 @@ using namespace frontend;
 namespace {
 enum { Cart=wxID_HIGHEST+1,Eject,Prg,Disk,Reset,Pause,Shot,Pal,Ntsc,Lle,Hle,
        Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp,RomDir,PauseInactive,CaptureClick,
-       FilterSmooth,FilterSharp,FilterCrisp,FilterTv };
+       FilterSmooth,FilterSharp,FilterCrisp,FilterTv,TvSettings };
 // Saved names of the Settings > Screen Type choices, in menu order (they match ScreenType).
 const char* const filter_names[]={"smooth","sharp","crisp","tv"};
 Options options;
@@ -44,6 +48,8 @@ std::string smoke_output;
 bool house_smoke=false, smoke_about=false;
 int smoke_delay_ms=0;          // --smoke-ms N: how long --smoke-test waits before it captures and exits
 int scaling_override=-1;      // --smooth / --sharp / --crisp / --tv: this run only, nothing saved
+int tv_preset_override=-1;    // --tv-preset N: a TV preset for this run only, nothing saved
+bool smoke_tv_dialog=false;   // --tv-dialog: open the TV settings at start (the smoke capture then shows them)
 wxString smoke_screenshot;
 int result_code=0;
 int initial_scale=3;
@@ -158,6 +164,8 @@ class MainFrame final:public wxFrame {
     wxGLCanvas* canvas_=nullptr;
     std::unique_ptr<wxGLContext> context_;
     GlView gl_;
+    TvDialog* tv_dialog_=nullptr;    // Settings > TV Settings; created on first use, a child of the frame
+    const std::chrono::steady_clock::time_point start_time_=std::chrono::steady_clock::now();
     bool gl_ready_=false, gl_failed_=false;
     std::shared_ptr<const Frame> uploaded_frame_;   // the frame in the GL texture
     bool uploaded_pal_=false, uploaded_=false;
@@ -225,6 +233,11 @@ public:
         filter->AppendRadioItem(FilterTv,"&TV (composite: soft, with colour fringing)");
         filter->Check(FilterSmooth+filter_,true);
         settings->AppendSubMenu(filter,"Scree&n Type");
+        settings->Append(TvSettings,"&TV Settings...");
+        // The TV screen type's settings, one wxConfig value per knob, read before the first paint.
+        for(int i=0;i<GlView::tv_knob_count;++i){const auto& knob=GlView::tv_knob(i);
+            gl_.set_tv_value(i,float(wxConfigBase::Get()->ReadDouble(wxString("tv_")+knob.name,knob.initial)));}
+        if(tv_preset_override>=0)gl_.apply_tv_preset(tv_preset_override);
         settings->AppendSeparator();
         settings->AppendCheckItem(PauseInactive,"Pause When &Inactive")->Check(pause_inactive_);
         settings->AppendCheckItem(CaptureClick,"&Capture Mouse on Click (F10 releases)")->Check(capture_on_click_);
@@ -300,7 +313,7 @@ public:
         Bind(wxEVT_MENU_CLOSE,[this](wxMenuEvent& e){e.Skip();if(IsBeingDeleted())return;if(!modal_)worker_.post({Action::Active,should_run(IsActive(),IsIconized())});});
         Bind(wxEVT_MENU,&MainFrame::menu,this);
         Bind(wxEVT_CLOSE_WINDOW,[this](wxCloseEvent& e){
-            if(state_.done) {worker_.join();release_gl();Destroy();return;}
+            if(state_.done) {worker_.join();release_gl();destroy_tv_dialog();Destroy();return;}
             closing_=true; release(); worker_.post({Action::Stop});
             if(e.CanVeto())e.Veto();
         });
@@ -311,6 +324,7 @@ public:
             if(!present_pending_.exchange(true))CallAfter([this]{present_pending_=false;present();});
         };
         worker_.start(options); timer_.Start(16); Show(); canvas_->SetFocus();
+        if(smoke_tv_dialog)CallAfter([this]{if(!closing_)show_tv_dialog();});
         if(house_smoke)start_house_smoke();
     }
     ~MainFrame() override { worker_.post({Action::Stop}); worker_.join(); }
@@ -461,6 +475,8 @@ public:
         canvas_->SetCurrent(*context_);
         const wxSize client=canvas_->GetClientSize();
         const double dpi=canvas_->GetContentScaleFactor();
+        // Seconds for the TV faults that move (snow, wobble, hum bars); wrapped to keep the float precise.
+        gl_.set_time(float(std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now()-start_time_).count(),600.0)));
         const int width=std::max(1,int(client.x*dpi)),height=std::max(1,int(client.y*dpi));
         glViewport(0,0,width,height);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
         if(state_.frame) {
@@ -493,8 +509,29 @@ public:
     // active, visible window, unless "Pause When Inactive" is switched off.
     bool should_run(bool active,bool iconized) const {
         if(modal_)return false;
+        // The TV settings are used while watching the picture: losing activation to them is not inactivity.
+        if(tv_dialog_&&tv_dialog_->IsShown()&&!iconized)return true;
         return !pause_inactive_||(active&&!iconized);
     }
+    // Settings > TV Settings: modeless, the emulator keeps running (no begin_modal). Each change is saved at once.
+    void show_tv_dialog() {
+        if(!tv_dialog_){
+            tv_dialog_=new TvDialog(this,gl_,[this]{
+                for(int i=0;i<GlView::tv_knob_count;++i)wxConfigBase::Get()->Write(wxString("tv_")+GlView::tv_knob(i).name,double(gl_.tv_value(i)));
+                wxConfigBase::Get()->Flush();
+                if(canvas_)canvas_->Refresh(false);
+            });
+            // When it is shown or hidden the run state changes (see should_run).
+            tv_dialog_->Bind(wxEVT_SHOW,[this](wxShowEvent& e){e.Skip();CallAfter([this]{if(!closing_&&!IsBeingDeleted())worker_.post({Action::Active,should_run(IsActive(),IsIconized())});});});
+            // Beside the picture window when there is room, else over its right edge.
+            const wxRect area=wxDisplay(wxDisplay::GetFromWindow(this)).GetClientArea();
+            const wxSize size=tv_dialog_->GetSize();
+            tv_dialog_->SetPosition(wxPoint(std::max(area.x,std::min(GetRect().GetRight()+8,area.GetRight()-size.x)),std::max(area.y,std::min(GetRect().y,area.GetBottom()-size.y))));
+        }
+        tv_dialog_->sync();
+        tv_dialog_->Show();tv_dialog_->Raise();
+    }
+    void destroy_tv_dialog(){if(tv_dialog_){tv_dialog_->Destroy();tv_dialog_=nullptr;}}
     void show_about(){begin_modal();showAbout(this);end_modal();}
     // Saves what a window draws as a PNG (smoke tests), as FreeSnip's saveWindow.
     static void save_window(wxTopLevelWindow* window,const wxString& path) {
@@ -528,8 +565,9 @@ public:
         smoke_timer_.Bind(wxEVT_TIMER,[this](wxTimerEvent&) {
             wxTopLevelWindow* target=this;
             wxDialog* dialog=nullptr;
+            // A modal dialog (About) is what the capture shows; the modeless TV dialog only with --tv-dialog.
             for(auto* window:wxTopLevelWindows)
-                if(auto* d=wxDynamicCast(window,wxDialog);d&&d->IsShown())target=dialog=d;
+                if(auto* d=wxDynamicCast(window,wxDialog);d&&d->IsShown()&&(d!=tv_dialog_||smoke_tv_dialog)){target=d;if(d!=tv_dialog_)dialog=d;}
             if(!smoke_screenshot.empty())save_window(target,smoke_screenshot);
             if(dialog)dialog->EndModal(wxID_OK);
             Close();
@@ -561,6 +599,7 @@ public:
         }
 #endif
         if(id==Custom){custom_keys();return;}
+        if(id==TvSettings){show_tv_dialog();return;}
         if(id>=FilterSmooth&&id<=FilterTv) {
             filter_=id-FilterSmooth;
             wxConfigBase::Get()->Write("scaling_filter",wxString(filter_names[filter_]));
@@ -605,7 +644,7 @@ public:
         // The timer keeps firing inside a modal dialog's event loop. Shutdown
         // waits for the dialog to close: destroying the frame under it is not safe.
         if(state_.done&&modal_)return;
-        if(state_.done){worker_.join();timer_.Stop();if(!state_.error.empty()&&!closing_)wxMessageBox(wxString::FromUTF8(state_.error),"Error",wxOK|wxICON_ERROR,this);release_gl();Destroy();return;}
+        if(state_.done){worker_.join();timer_.Stop();if(!state_.error.empty()&&!closing_)wxMessageBox(wxString::FromUTF8(state_.error),"Error",wxOK|wxICON_ERROR,this);release_gl();destroy_tv_dialog();Destroy();return;}
         if(closing_)return;
         if(!state_.ready)return;
         if(restore_size_ticks_>0&&--restore_size_ticks_==0&&!IsFullScreen())size_window(state_.scale,state_.pal);
@@ -691,9 +730,11 @@ public:
             else if(arg=="--monitor-id"||arg=="-monitorid")monitor_id_override=next();
 #endif
             else if(arg=="--smooth")scaling_override=0;else if(arg=="--sharp")scaling_override=1;else if(arg=="--crisp")scaling_override=2;else if(arg=="--tv")scaling_override=3;
+            else if(arg=="--tv-preset"){long n=-1;if(!wxString::FromUTF8(next()).ToLong(&n)||n<0||n>=GlView::tv_preset_count){wxMessageBox(wxString::Format("--tv-preset takes a number from 0 to %d.",GlView::tv_preset_count-1),"C64 Emulator",wxOK|wxICON_ERROR);return false;}tv_preset_override=int(n);}
+            else if(arg=="--tv-dialog")smoke_tv_dialog=true;
             else if(arg=="--smoke-test")house_smoke=true;else if(arg=="--about")smoke_about=true;else if(arg=="--smoke-ms")smoke_delay_ms=atoi(next().c_str());else if(arg=="--screenshot")smoke_screenshot=wxString::FromUTF8(next());
             else if(arg=="--smoke")smoke_output=next();else if(arg=="--silent")options.silent=true;else if(arg=="-cycle"||arg=="/cycle"||arg=="--cycle")options.cycle=true;
-            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [--smooth | --sharp | --crisp | --tv] [FILE]\n\nTesting: --smoke-test [--about] [--screenshot PNG] [--smoke-ms N]","C64Emu");return false;}
+            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [--smooth | --sharp | --crisp | --tv] [--tv-preset N] [--tv-dialog] [FILE]\n\n--tv-preset N: TV look 0 Good monitor, 1 Family TV, 2 Worn out, for this run only. --tv-dialog: open TV Settings at start.\n\nTesting: --smoke-test [--about] [--screenshot PNG] [--smoke-ms N]","C64Emu");return false;}
             else if(arg.StartsWith("-")){wxMessageBox("Unknown option: "+arg+"\nRun with --help for the list of options.","C64 Emulator",wxOK|wxICON_ERROR);return false;}
             else options.startup=arg.ToUTF8().data();}
         if(!options.startup.empty())options.startup=std::filesystem::absolute(std::filesystem::u8path(options.startup)).u8string();

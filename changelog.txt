@@ -14,6 +14,8 @@
 - Linux gamepads: touchpads are no longer mistaken for sticks; the first connected pad is used
 - The picture is drawn with OpenGL 3.3 (vsynced texture and shader). Settings > Screen Type: Smooth,
   Sharp, Crisp and a new TV look (composite blur and colour fringing); --smooth/--sharp/--crisp/--tv
+- Settings > TV Settings: sixteen live sliders for the TV look (blur, colour lag, ringing, ghosting, snow,
+  line wobble, hum bars, scanlines and more) with Good monitor / Family TV / Worn out presets; --tv-preset N
 
 ### 1541
 - Bit-level read path: 16 MHz reference clock, read-clock recentering on flux, ten-bit SYNC,

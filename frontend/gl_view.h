@@ -13,6 +13,25 @@ enum class ScreenType { Smooth, Sharp, Crisp, Tv };
 
 class GlView {
 public:
+    // The TV screen type's faults and settings. One table (gl_view.cpp) defines every knob;
+    // tv_knob_count is the only place the number appears. Blur, shift, distance and jitter
+    // are in C64 (source) pixels.
+    static constexpr int tv_knob_count = 16;
+    struct TvKnob { const char* name; const char* label; float low, high, step, initial; };
+    static const TvKnob& tv_knob(int index);
+    // These only store numbers: they work before init() and need no GL context.
+    float tv_value(int index) const;
+    void set_tv_value(int index, float value);     // clamped to the knob's range
+    void reset_tv_values();
+    // Seconds, kept small by the caller; animates snow, line wobble and hum bars.
+    void set_time(float seconds) { time_ = seconds; }
+    // Named value sets: "Good monitor" (the defaults), "Family TV", "Worn out".
+    static constexpr int tv_preset_count = 3;
+    static const char* tv_preset_name(int index);
+    void apply_tv_preset(int index);
+    int matching_tv_preset() const;     // the preset the current values equal exactly, or -1
+
+    GlView();
     // Loads the GL functions and builds the quad and shaders. Needs a current
     // OpenGL 3.3 context. On failure returns false with a message for the user.
     bool init(std::string* error);
@@ -29,7 +48,10 @@ private:
     GLuint texture_ = 0, vao_ = 0, vbo_ = 0;
     GLuint scale_program_ = 0, tv_program_ = 0;
     GLint scale_source_ = -1, scale_output_ = -1, scale_crisp_ = -1;
-    GLint tv_source_ = -1, tv_luma_ = -1, tv_chroma_ = -1, tv_shift_ = -1, tv_scanline_ = -1;
+    GLint tv_source_ = -1, tv_time_ = -1;
+    GLint tv_locations_[tv_knob_count];     // one uniform per knob, same order as the knob table
+    float tv_values_[tv_knob_count];
+    float time_ = 0.0f;
     int width_ = 0, height_ = 0;
     GLint filter_ = 0;
 };

@@ -21,6 +21,8 @@ the Inno Setup installer, the portable zip, the AppImage and the Flatpak. See
 
 The picture is drawn with OpenGL 3.3 (`frontend/gl_view.cpp`, GLEW in `host/thirdparty/glew`): each frame is a texture on one quad, presented with vsync. Settings > Screen Type chooses Smooth, Sharp, Crisp or TV (a composite-monitor look with blurred luma, more blurred chroma and colour fringing); `--smooth`, `--sharp`, `--crisp` and `--tv` pick one for a single run. If the TV shader cannot be built it is disabled and draws as Smooth. Linux needs the OpenGL and EGL development files (Ubuntu: `libgl1-mesa-dev libegl1-mesa-dev`).
 
+Settings > TV Settings opens a modeless dialog (`frontend/tv_dialog.cpp`) with sixteen sliders for the TV screen type, from a good composite monitor down to a worn-out set with a bad aerial: blur, colour lag, vertical softness, ringing, colour and tint, brightness and contrast, scanlines, ghosting, snow, line wobble, hum bars and corner darkening. Changes apply live while the emulator keeps running, and three presets (Good monitor, Family TV, Worn out) set them all at once. The knob table is in `gl_view.cpp`; each value is saved as `tv_<name>` in wxConfig. `--tv-preset N` (0 to 2) picks a preset for one run without saving it, and `--tv-dialog` opens the dialog at start (with `--smoke-test --screenshot` it captures the dialog).
+
 `-DC64_BUILD_GUI=OFF` builds only the emulator libraries and their tests, without wxWidgets.
 The version is written once, in `project(C64Emu VERSION ...)` in `CMakeLists.txt`.
 

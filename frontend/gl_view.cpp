@@ -1,5 +1,6 @@
 #include "gl_view.h"
 #include "sys_log.h"
+#include <algorithm>
 
 namespace frontend {
 namespace {
@@ -46,26 +47,53 @@ void main() {
     fragColor = vec4(texture(uTex, uv).rgb, 1.0);
 })";
 
-// Program B: a C64 on a composite monitor. All work is in source-pixel space, so
-// the look is the same at any window size.
-//   1. Nine horizontal taps of the LINEAR-filtered texture.
-//   2. Each tap goes to YIQ on the gamma-encoded values: the bandwidth limit of a
-//      composite signal acts on the electrical signal, not on linear light.
-//   3. Luma (Y) is blurred slightly, chroma (I,Q) much more, and the chroma
-//      window is centred uChromaShift pixels to the left, so colour lags to the
-//      right of the edge that produced it (the colour fringing).
-//   4. Back to RGB, clamped.
-//   5. Optional scanline ripple, applied in linear light, one cycle per source row.
+// Program B: a C64 on a composite TV, from a good monitor down to a worn-out set
+// with a bad aerial. All work is in source-pixel space, so the look is the same
+// at any window size. Every fault is a uniform (see tv_knobs); at the defaults
+// only the filter stage is active. In order:
+//   a. Line wobble: each source row is shifted sideways by a random amount that
+//      changes 60 times a second.
+//   b. Horizontal filter: 17 taps of the LINEAR-filtered texture, each to YIQ on
+//      the gamma-encoded values (the bandwidth limit of a composite signal acts on
+//      the electrical signal, not on linear light). Luma (Y) is blurred slightly,
+//      chroma (I,Q) much more, and the chroma window is centred uChromaShift pixels
+//      to the left, so colour lags to the right of the edge that produced it.
+//      A wider luma blur is gathered in the same loop for stage d.
+//   c. Vertical softness: the rows above and below are blended in (only when used).
+//   d. Edge ringing: luma minus a wider blur of itself, added back, like a peaking
+//      filter; it overshoots at edges.
+//   e. Ghosting: a weaker copy of the picture from uGhostDistance pixels to the
+//      left, so the echo appears to the right.
+//   f. Tint and colour: (I,Q) rotated by the hue and scaled by the saturation.
+//   g. Back to RGB, then contrast and brightness.
+//   h. Snow: noise per output pixel, different every frame.
+//   i. Hum bars: a wide dark band drifting up the picture.
+//   j. Scanline ripple, applied in linear light, one cycle per source row.
+//   k. Corner darkening.
+//   l. Clamp.
 const char* const tv_source = R"(
 #version 330 core
 in vec2 vUV;
 out vec4 fragColor;
 uniform sampler2D uTex;
 uniform vec2  uSourceSize;
-uniform float uLumaBlur;     // Gaussian sigma, source pixels
-uniform float uChromaBlur;   // Gaussian sigma, source pixels
-uniform float uChromaShift;  // source pixels; chroma is taken from this far left
-uniform float uScanline;     // strength 0..1, 0 = off
+uniform float uTime;           // seconds, wrapped by the caller
+uniform float uLumaBlur;       // Gaussian sigma, source pixels
+uniform float uChromaBlur;     // Gaussian sigma, source pixels
+uniform float uChromaShift;    // source pixels; chroma is taken from this far left
+uniform float uVerticalBlur;   // Gaussian sigma across rows, source pixels; 0 = off
+uniform float uRinging;        // 0..1 peaking amount
+uniform float uSaturation;     // 1 = unchanged
+uniform float uHue;            // degrees
+uniform float uBrightness;     // added after contrast
+uniform float uContrast;       // 1 = unchanged
+uniform float uScanline;       // strength 0..1, 0 = off
+uniform float uGhost;          // 0..1, 0 = off
+uniform float uGhostDistance;  // source pixels
+uniform float uNoise;          // snow amplitude
+uniform float uJitter;         // line wobble, source pixels
+uniform float uHum;            // hum bar depth
+uniform float uVignette;       // corner darkening
 
 // NTSC YIQ transform. GLSL matrices are written column by column: each column
 // is what one input channel contributes to the three outputs.
@@ -78,30 +106,131 @@ const mat3 YIQ_TO_RGB = mat3(
     0.956, -0.272, -1.106,
     0.621, -0.647,  1.703);
 
-void main() {
+// A cheap hash of two numbers into 0..1.
+float hash(vec2 p, float t) {
+    return fract(sin(dot(p, vec2(12.9898, 78.233)) + t * 17.131) * 43758.5453);
+}
+
+// Stage b for the row at uv: Y and (I,Q) in yiq, and the wide luma for stage d.
+void filter_row(vec2 uv, out vec3 yiq_out, out float wide_out) {
     float ls = max(uLumaBlur, 0.05);
     float cs = max(uChromaBlur, 0.05);
-    float y = 0.0, ysum = 0.0;
+    float ws = ls * 2.5;
+    float y = 0.0, ysum = 0.0, yw = 0.0, wsum = 0.0;
     vec2  iq = vec2(0.0);
     float csum = 0.0;
-    for (int n = -4; n <= 4; ++n) {
+    for (int n = -8; n <= 8; ++n) {
         float i = float(n);
-        vec3 yiq = RGB_TO_YIQ * texture(uTex, vUV + vec2(i, 0.0) / uSourceSize).rgb;
+        vec3 yiq = RGB_TO_YIQ * texture(uTex, uv + vec2(i, 0.0) / uSourceSize).rgb;
         float wy = exp(-0.5 * i * i / (ls * ls));
         float d  = i + uChromaShift;
         float wc = exp(-0.5 * d * d / (cs * cs));
+        float ww = exp(-0.5 * i * i / (ws * ws));
         y    += wy * yiq.x;  ysum += wy;
         iq   += wc * yiq.yz; csum += wc;
+        yw   += ww * yiq.x;  wsum += ww;
     }
-    vec3 rgb = clamp(YIQ_TO_RGB * vec3(y / ysum, iq / csum), 0.0, 1.0);
+    yiq_out = vec3(y / ysum, iq / csum);
+    wide_out = yw / wsum;
+}
 
+void main() {
+    // a. Line wobble.
+    float row = floor(vUV.y * uSourceSize.y);
+    float wobble = uJitter * (hash(vec2(row, 0.0), floor(uTime * 60.0)) - 0.5) * 2.0;
+    vec2 uv = vUV + vec2(wobble, 0.0) / uSourceSize;
+
+    // b, c. Horizontal filter, at three rows when vertical softness is on.
+    vec3 yiq;
+    float wide;
+    if (uVerticalBlur > 0.01) {
+        float vs = max(uVerticalBlur, 0.05);
+        vec3 acc = vec3(0.0);
+        float accw = 0.0, vsum = 0.0;
+        for (int j = -1; j <= 1; ++j) {
+            float wv = exp(-0.5 * float(j * j) / (vs * vs));
+            vec3 r; float rw;
+            filter_row(uv + vec2(0.0, float(j)) / uSourceSize, r, rw);
+            acc += wv * r;  accw += wv * rw;  vsum += wv;
+        }
+        yiq = acc / vsum;  wide = accw / vsum;
+    } else {
+        filter_row(uv, yiq, wide);
+    }
+
+    // d. Edge ringing.
+    yiq.x += uRinging * (yiq.x - wide);
+
+    // e. Ghosting: the picture from the left, added to the right.
+    if (uGhost > 0.0)
+        yiq += uGhost * 0.5 * (RGB_TO_YIQ * texture(uTex, uv - vec2(uGhostDistance, 0.0) / uSourceSize).rgb);
+
+    // f. Tint and colour.
+    float h = radians(uHue);
+    float hc = cos(h), hs = sin(h);
+    yiq.yz = uSaturation * vec2(hc * yiq.y - hs * yiq.z, hs * yiq.y + hc * yiq.z);
+
+    // g. Back to RGB, contrast and brightness.
+    vec3 rgb = YIQ_TO_RGB * yiq;
+    rgb = (rgb - 0.5) * uContrast + 0.5 + uBrightness;
+
+    // h. Snow: the same value on all three channels, new every frame.
+    rgb += uNoise * (hash(gl_FragCoord.xy, uTime) - 0.5) * 2.0;
+
+    // i. Hum bars.
+    rgb *= 1.0 - uHum * (0.5 + 0.5 * sin(6.2831853 * (vUV.y * 1.3 - uTime * 0.7)));
+
+    // j. Scanlines, in linear light.
+    rgb = clamp(rgb, 0.0, 1.0);
     if (uScanline > 0.0) {
         rgb = pow(rgb, vec3(2.2));
         rgb *= 1.0 - uScanline * (0.5 - 0.5 * cos(6.2831853 * vUV.y * uSourceSize.y));
         rgb = pow(rgb, vec3(1.0 / 2.2));
     }
-    fragColor = vec4(rgb, 1.0);
+
+    // k. Corner darkening.
+    vec2 c = vUV - 0.5;
+    rgb *= max(1.0 - uVignette * dot(c, c) * 1.6, 0.0);
+
+    // l.
+    fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
 })";
+
+// The TV knobs, in the order of the dialog. The save name is used in the settings
+// (prefixed "tv_"); the uniform names below are parallel to this table.
+const GlView::TvKnob tv_knobs[] = {
+    {"luma_blur",      "Sharpness loss (luma blur)",  0.f,   4.f,   0.05f, 0.8f},
+    {"chroma_blur",    "Colour smear (chroma blur)",  0.f,   8.f,   0.1f,  2.2f},
+    {"chroma_shift",   "Colour lag",                 -4.f,   4.f,   0.1f,  1.0f},
+    {"vertical_blur",  "Vertical softness",           0.f,   2.f,   0.05f, 0.0f},
+    {"ringing",        "Edge ringing",                0.f,   1.f,   0.02f, 0.0f},
+    {"saturation",     "Colour",                      0.f,   2.f,   0.02f, 1.0f},
+    {"hue",            "Tint (degrees)",            -45.f,  45.f,   1.0f,  0.0f},
+    {"brightness",     "Brightness",                 -0.3f,  0.3f,  0.01f, 0.0f},
+    {"contrast",       "Contrast",                    0.5f,  2.f,   0.02f, 1.0f},
+    {"scanlines",      "Scanlines",                   0.f,   1.f,   0.02f, 0.0f},
+    {"ghost",          "Ghosting strength",           0.f,   1.f,   0.02f, 0.0f},
+    {"ghost_distance", "Ghosting distance",           0.f,  32.f,   0.5f,  8.0f},
+    {"noise",          "Snow",                        0.f,   0.5f,  0.01f, 0.0f},
+    {"jitter",         "Line wobble",                 0.f,   3.f,   0.05f, 0.0f},
+    {"hum",            "Hum bars",                    0.f,   0.5f,  0.01f, 0.0f},
+    {"vignette",       "Corner darkening",            0.f,   1.f,   0.02f, 0.0f},
+};
+const char* const tv_uniform_names[] = {
+    "uLumaBlur", "uChromaBlur", "uChromaShift", "uVerticalBlur", "uRinging", "uSaturation",
+    "uHue", "uBrightness", "uContrast", "uScanline", "uGhost", "uGhostDistance",
+    "uNoise", "uJitter", "uHum", "uVignette",
+};
+static_assert(sizeof(tv_knobs) / sizeof(tv_knobs[0]) == GlView::tv_knob_count, "one knob per TV value");
+static_assert(sizeof(tv_uniform_names) / sizeof(tv_uniform_names[0]) == GlView::tv_knob_count, "one uniform per TV value");
+
+// Named value sets, in the knob order above.
+struct TvPreset { const char* name; float values[GlView::tv_knob_count]; };
+const TvPreset tv_presets[GlView::tv_preset_count] = {
+    {"Good monitor", {0.8f, 2.2f, 1.0f, 0.0f, 0.0f, 1.0f, 0.f, 0.0f, 1.0f, 0.0f, 0.0f, 8.0f, 0.0f, 0.0f, 0.0f, 0.0f}},
+    {"Family TV",    {1.3f, 3.4f, 1.8f, 0.4f, 0.12f, 1.0f, 0.f, 0.0f, 1.0f, 0.25f, 0.0f, 8.0f, 0.03f, 0.0f, 0.0f, 0.15f}},
+    {"Worn out",     {1.2f, 4.5f, 2.2f, 0.5f, 0.25f, 0.85f, 5.f, 0.03f, 1.0f, 0.30f, 0.20f, 10.0f, 0.07f, 0.4f, 0.12f, 0.5f}},
+};
 
 GLuint compile(GLenum type, const char* source) {
     GLuint shader = glCreateShader(type);
@@ -151,6 +280,33 @@ GLuint build(const char* fragment_source) {
 
 }
 
+GlView::GlView() {
+    for (int i = 0; i < tv_knob_count; ++i) { tv_values_[i] = tv_knobs[i].initial; tv_locations_[i] = -1; }
+}
+
+const GlView::TvKnob& GlView::tv_knob(int index) { return tv_knobs[std::clamp(index, 0, tv_knob_count - 1)]; }
+float GlView::tv_value(int index) const { return tv_values_[std::clamp(index, 0, tv_knob_count - 1)]; }
+void GlView::set_tv_value(int index, float value) {
+    if (index < 0 || index >= tv_knob_count) return;
+    tv_values_[index] = std::clamp(value, tv_knobs[index].low, tv_knobs[index].high);
+}
+void GlView::reset_tv_values() { apply_tv_preset(0); }
+const char* GlView::tv_preset_name(int index) { return tv_presets[std::clamp(index, 0, tv_preset_count - 1)].name; }
+void GlView::apply_tv_preset(int index) {
+    if (index < 0 || index >= tv_preset_count) return;
+    for (int i = 0; i < tv_knob_count; ++i) set_tv_value(i, tv_presets[index].values[i]);
+}
+
+int GlView::matching_tv_preset() const {
+    for (int p = 0; p < tv_preset_count; ++p) {
+        bool same = true;
+        for (int i = 0; i < tv_knob_count; ++i)
+            same = same && tv_values_[i] == std::clamp(tv_presets[p].values[i], tv_knobs[i].low, tv_knobs[i].high);
+        if (same) return p;
+    }
+    return -1;
+}
+
 bool GlView::init(std::string* error) {
     auto fail = [&](const char* message) {
         if (error) *error = message;
@@ -196,10 +352,8 @@ bool GlView::init(std::string* error) {
         glUseProgram(tv_program_);
         glUniform1i(glGetUniformLocation(tv_program_, "uTex"), 0);
         tv_source_ = glGetUniformLocation(tv_program_, "uSourceSize");
-        tv_luma_ = glGetUniformLocation(tv_program_, "uLumaBlur");
-        tv_chroma_ = glGetUniformLocation(tv_program_, "uChromaBlur");
-        tv_shift_ = glGetUniformLocation(tv_program_, "uChromaShift");
-        tv_scanline_ = glGetUniformLocation(tv_program_, "uScanline");
+        tv_time_ = glGetUniformLocation(tv_program_, "uTime");
+        for (int i = 0; i < tv_knob_count; ++i) tv_locations_[i] = glGetUniformLocation(tv_program_, tv_uniform_names[i]);
     } else {
         LOG_ERROR("The TV screen type is unavailable; it will draw as Smooth.");
     }
@@ -247,10 +401,8 @@ void GlView::draw(ScreenType type, int viewport_width, int viewport_height) {
         set_filter(GL_LINEAR);
         glUseProgram(tv_program_);
         glUniform2f(tv_source_, float(width_), float(height_));
-        glUniform1f(tv_luma_, 0.8f);
-        glUniform1f(tv_chroma_, 2.2f);
-        glUniform1f(tv_shift_, 1.0f);
-        glUniform1f(tv_scanline_, 0.0f);
+        glUniform1f(tv_time_, time_);
+        for (int i = 0; i < tv_knob_count; ++i) glUniform1f(tv_locations_[i], tv_values_[i]);
     } else {
         set_filter(type == ScreenType::Sharp ? GL_NEAREST : GL_LINEAR);
         glUseProgram(scale_program_);
