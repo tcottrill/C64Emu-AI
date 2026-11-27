@@ -31,13 +31,14 @@
 using namespace frontend;
 namespace {
 enum { Cart=wxID_HIGHEST+1,Eject,Prg,Disk,Reset,Pause,Shot,Pal,Ntsc,Lle,Hle,
-       Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp,RomDir,PauseInactive,CaptureClick };
+       Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp,RomDir,PauseInactive,CaptureClick,SmoothScaling };
 Options options;
 std::string smoke_output;
 // --smoke-test (house switch, used by CTest and the package builds): open the real
 // window with a synthetic picture, optionally the About box, optionally save what
 // the window draws to a PNG, then exit. No ROMs, no audio, no settings written.
 bool house_smoke=false, smoke_about=false;
+int scaling_override=-1;      // --smooth / --sharp: this run only, nothing saved
 wxString smoke_screenshot;
 int result_code=0;
 int initial_scale=3;
@@ -165,6 +166,7 @@ class MainFrame final:public wxFrame {
     bool captured_=false;
     bool pause_inactive_=true;       // Settings > Pause When Inactive
     bool capture_on_click_=false;    // Settings > Capture Mouse on Click
+    bool smooth_scaling_=true;       // Settings > Smooth Scaling (off: hard pixel edges)
     bool parity_ok_=true;
     int restore_size_ticks_=0;
     std::atomic<bool> present_pending_{false};
@@ -202,7 +204,9 @@ public:
         // Window behaviour, kept with the theme in wxConfig (they are not emulator settings).
         pause_inactive_=wxConfigBase::Get()->ReadBool("pause_when_inactive",true);
         capture_on_click_=wxConfigBase::Get()->ReadBool("capture_mouse_on_click",false);
+        smooth_scaling_=scaling_override>=0?scaling_override!=0:wxConfigBase::Get()->ReadBool("smooth_scaling",true);
         settings->AppendSeparator();
+        settings->AppendCheckItem(SmoothScaling,"S&mooth Scaling")->Check(smooth_scaling_);
         settings->AppendCheckItem(PauseInactive,"Pause When &Inactive")->Check(pause_inactive_);
         settings->AppendCheckItem(CaptureClick,"&Capture Mouse on Click (F10 releases)")->Check(capture_on_click_);
 #ifdef __WXMSW__
@@ -421,9 +425,12 @@ public:
         // the image in software on every paint stalls the UI thread at
         // fullscreen sizes.
         if(std::unique_ptr<wxGraphicsContext> gc{wxGraphicsContext::CreateFromUnknownDC(dc)}) {
-            gc->SetInterpolationQuality(wxINTERPOLATION_GOOD);
+            // Settings > Smooth Scaling: blended like a TV picture, or every C64
+            // pixel a hard-edged block.
+            gc->SetInterpolationQuality(smooth_scaling_?wxINTERPOLATION_GOOD:wxINTERPOLATION_NONE);
             gc->DrawBitmap(frame_bitmap_,(size.x-w)/2,(size.y-h)/2,w,h);
         } else {
+            // Plain blit: always hard-edged.
             wxMemoryDC source(frame_bitmap_);
             dc.StretchBlit((size.x-w)/2,(size.y-h)/2,w,h,&source,0,0,frame_bitmap_.GetWidth(),frame_bitmap_.GetHeight());
         }
@@ -502,6 +509,13 @@ public:
         }
 #endif
         if(id==Custom){custom_keys();return;}
+        if(id==SmoothScaling) {
+            smooth_scaling_=e.IsChecked();
+            wxConfigBase::Get()->Write("smooth_scaling",smooth_scaling_);
+            wxConfigBase::Get()->Flush();
+            canvas_->Refresh(false);
+            return;
+        }
         if(id==PauseInactive||id==CaptureClick) {
             if(id==PauseInactive)pause_inactive_=e.IsChecked();else capture_on_click_=e.IsChecked();
             wxConfigBase::Get()->Write(id==PauseInactive?"pause_when_inactive":"capture_mouse_on_click",e.IsChecked());
@@ -624,9 +638,10 @@ public:
             else if(arg=="--monitor"||arg=="-monitor"){wxString value=wxString::FromUTF8(next());long number=0;if(!value.ToLong(&number)||number<1||number>32767){wxMessageBox("Monitor must be a positive number.","C64 Emulator");return false;}monitor_override=int(number);monitor_id_override.clear();}
             else if(arg=="--monitor-id"||arg=="-monitorid")monitor_id_override=next();
 #endif
+            else if(arg=="--smooth")scaling_override=1;else if(arg=="--sharp")scaling_override=0;
             else if(arg=="--smoke-test")house_smoke=true;else if(arg=="--about")smoke_about=true;else if(arg=="--screenshot")smoke_screenshot=wxString::FromUTF8(next());
             else if(arg=="--smoke")smoke_output=next();else if(arg=="--silent")options.silent=true;else if(arg=="-cycle"||arg=="/cycle"||arg=="--cycle")options.cycle=true;
-            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [FILE]\n\nTesting: --smoke-test [--about] [--screenshot PNG]","C64Emu");return false;}
+            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [--smooth | --sharp] [FILE]\n\nTesting: --smoke-test [--about] [--screenshot PNG]","C64Emu");return false;}
             else if(arg.StartsWith("-")){wxMessageBox("Unknown option: "+arg+"\nRun with --help for the list of options.","C64 Emulator",wxOK|wxICON_ERROR);return false;}
             else options.startup=arg.ToUTF8().data();}
         if(!options.startup.empty())options.startup=std::filesystem::absolute(std::filesystem::u8path(options.startup)).u8string();
