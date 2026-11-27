@@ -781,6 +781,16 @@ bool C64Bus::world_tick() {
 	}
 
 	if (drive_mode == DRIVE_LLE) {
+		// Publish the bus to the CIA2 PA inputs BEFORE this cycle's drive ticks.
+		// world_tick() runs ahead of the CPU's memory access in the same cycle,
+		// so publishing afterwards let a $DD00 read see a line the drive changed
+		// in that very cycle - one cycle too early (VICE runs the drive only up
+		// to the current cycle before an I/O read). Timed 2-bit loaders sample
+		// a few cycles after each drive write, and their start-of-byte wait loop
+		// jitters by up to 6 cycles, so that one cycle broke them: Ski or Die's
+		// game loader read the next dibit and failed with "INSERT SIDE 1".
+		// The C64's own write still reaches the drive on the next drive tick.
+		sync_iec_to_cia2();
 		// Clock the drive at its true 1.000 MHz against the C64 clock using an
 		// exact integer accumulator (every C64 cycle adds 1,000,000; each drive
 		// tick costs cpu_freq). Timed fastloader transfers need this ratio.
@@ -789,7 +799,6 @@ bool C64Bus::world_tick() {
 			drive_clock_accum -= cpu_freq;
 			drive_lle.tick();
 		}
-		sync_iec_to_cia2();      // publish combined bus -> CIA2 PA inputs
 	}
 
 	if (g_iec_trace_on) {
@@ -1786,11 +1795,15 @@ void C64System::update_joystick() {
 }
 
 bool C64System::load_prg(const std::string& path, bool autorun) {
-	return bus.load_prg(path, autorun);
+	const bool ok = bus.load_prg(path, autorun);
+	LOG_INFO("Load program%s: %s (%s)", autorun ? " (autorun)" : "", path.c_str(), ok ? "ok" : "FAILED");
+	return ok;
 }
 
 bool C64System::load_cartridge(const std::string& path) {
-	return bus.load_cartridge(path);
+	const bool ok = bus.load_cartridge(path);
+	LOG_INFO("Load cartridge: %s (%s)", path.c_str(), ok ? "ok" : "FAILED");
+	return ok;
 }
 
 void C64System::eject_cartridge() {
@@ -1800,11 +1813,11 @@ void C64System::eject_cartridge() {
 }
 
 bool C64System::mount_d64(const std::string& path) {
-	if (bus.drive_mode == C64Bus::DRIVE_LLE) {
-		// Active drive is the low-level 1541: route the image into its GCR head model.
-		return bus.drive_lle.mount_d64(path);
-	}
-	return bus.disk.mount_d64(path);
+	const bool lle = bus.drive_mode == C64Bus::DRIVE_LLE;
+	// Active drive is the low-level 1541: route the image into its GCR head model.
+	const bool ok = lle ? bus.drive_lle.mount_d64(path) : bus.disk.mount_d64(path);
+	LOG_INFO("Mount disk (%s drive): %s (%s)", lle ? "LLE" : "HLE", path.c_str(), ok ? "ok" : "FAILED");
+	return ok;
 }
 
 void C64System::set_drive_folder(const std::string& path) {
