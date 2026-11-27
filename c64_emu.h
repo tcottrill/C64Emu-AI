@@ -64,6 +64,14 @@ bool App_DriveLLEAvailable();      // is the dos1541 ROM loaded (LLE possible)?
 // Input
 void App_KeyCallback(int vk_key, int scancode, int action, int mods);
 
+// Keyboard layout and per-key overrides (see c64_keymap.h). Call on the emulation
+// thread. Changing either releases all held keys and is saved in the ini
+// ([Keyboard] Mode and Bindings).
+void App_SetKeyboardMode(int mode);                       // c64keymap::KeyboardMode: 0 Symbolic, 1 Positional
+int  App_GetKeyboardMode();
+void App_SetKeyBindings(const std::string& serialized);   // c64keymap::serialize_bindings text
+std::string App_GetKeyBindings();
+
 // Video / Region Settings
 void App_SetVideoStandard(bool pal);
 bool App_IsPAL();

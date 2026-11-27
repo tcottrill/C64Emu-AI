@@ -135,6 +135,7 @@
     <ClInclude Include="..\NES_EMU\FrameLimiter.h" />
     <ClInclude Include="c1541_lle.h" />
     <ClInclude Include="c64_emu.h" />
+    <ClInclude Include="c64_keymap.h" />
     <ClInclude Include="cia_6526.h" />
     <ClInclude Include="commodore1541.h">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</ExcludedFromBuild>
@@ -162,6 +163,7 @@
   <ItemGroup>
     <ClCompile Include="c1541_lle.cpp" />
     <ClCompile Include="c64_emu.cpp" />
+    <ClCompile Include="c64_keymap.cpp" />
     <ClCompile Include="cia_6526.cpp" />
     <ClCompile Include="commodore1541.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</ExcludedFromBuild>

@@ -11,7 +11,8 @@
 #include <thread>
 
 namespace frontend {
-enum class Action { Stop, Key, Release, Active, Pause, Reset, Cart, Eject, Prg, Disk, Pal, Drive, Port, Scheme, Custom, Scale, Warp, Monitor, Roms, Open };
+enum class Action { Stop, Key, Release, Active, Pause, Reset, Cart, Eject, Prg, Disk, Pal, Drive, Port, Scheme, Custom, Scale, Warp, Monitor, Roms, Open,
+               Keyboard };   // value: keyboard layout (c64keymap::KeyboardMode), path: serialized key overrides
 struct Command {
     Action action;
     int value=0, extra=0;
@@ -22,6 +23,8 @@ struct Frame { std::array<uint32_t, C64_SCREEN_WIDTH*C64_SCREEN_HEIGHT> pixels{}
 struct Snapshot {
     bool ready=false, done=false, loaded=false, basic_ready=false, paused=false, pal=false, lle=false, lle_available=false, warp=false;
     int scale=3, port=2, scheme=2;
+    int keyboard_mode=0;              // c64keymap::KeyboardMode
+    std::string key_bindings;         // serialized key overrides (c64keymap::serialize_bindings)
     bool keyboard_released=true;
     uint64_t frames=0, revision=0, error_revision=0;
     JoystickKeyConfig keys{};

@@ -1,6 +1,9 @@
 ## C64Emu - Windows/Linux frontend, bit-level 1541 and review fixes (2026-11-26)
 
 ### Frontend and platform
+- Settings > Keyboard: a reconfigurable keyboard. Choose the Symbolic layout (the character on your key)
+  or the Positional one (same place as on a C64), and give any key its own C64 key, SHIFT+key, RESTORE or
+  nothing, on a picture of a PC keyboard; saved as [Keyboard] Mode and Bindings in the ini
 - One Open button (File > Open, Ctrl+O) and drag and drop replace the three load buttons: the program
   tells a disk, a program and a cartridge apart from the file's content, then its extension
 - TV Settings: save your own TV presets (Save As, Delete, Open Presets Folder) as small .c64tv text

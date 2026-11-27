@@ -2,6 +2,7 @@
 
 #include "c64_emu.h"
 #include "sys_log.h"
+#include "c64_keymap.h"
 #ifdef C64_WX
 #include "host/keys.h"
 #include "host/audio/mixer.h"
@@ -148,273 +149,55 @@ static void ReinitAudioForVideoStandard()
 }
 
 // =============================================================================
-// Keyboard Mapping - Windows Virtual Keys to C64 Key Matrix
+// KEYBOARD MAPPING
 // =============================================================================
-// =============================================================================
-// KEYBOARD MAPPING (VICE DEFAULT - SYMBOLIC, US) + RawInput VK CODES
-// =============================================================================
-//
-// Goal: match VICE's default "symbolic" mapping on a US keyboard.
-// Important behavior:
-// - We map by the symbol the user intends (Shift+2 = '@' on US keyboards, NOT '"').
-// - '*' is forced to the C64 '*' key (Shift+8 on PC -> C64 asterisk key).
-// - '"' is forced to C64 Shift+2 (PC Shift+' (quote) -> C64 Shift+2).
-// - We do NOT pass PC Shift directly through to the C64. Shift is synthesized
-//   only when a particular C64 symbol requires it.
-//
-// This file uses RawInput virtual keys from rawinput.h (KEY_*, VK_*).
+// What a PC key does is decided by c64keymap::resolve_key (c64_keymap.cpp): the
+// layout (Symbolic or Positional) plus the user's per-key overrides. This file
+// only holds the settings, presses the result and remembers it per key so the
+// key-up releases exactly what the key-down pressed.
 // =============================================================================
 
-struct C64KeyCombo
-{
-	uint8_t count = 0;
-	C64Keyboard::KeyCode keys[4]{};
-};
+// The key numbers in c64_keymap.h are the C64Keyboard::KeyCode values.
+static_assert(c64keymap::K_DEL == C64Keyboard::C64_KEY_DEL && c64keymap::K_LSHIFT == C64Keyboard::C64_KEY_LSHIFT &&
+	c64keymap::K_RSHIFT == C64Keyboard::C64_KEY_RSHIFT && c64keymap::K_STOP == C64Keyboard::C64_KEY_STOP &&
+	c64keymap::K_CBM == C64Keyboard::C64_KEY_CBM && c64keymap::K_AT == C64Keyboard::C64_KEY_AT &&
+	c64keymap::K_Q == C64Keyboard::C64_KEY_Q && c64keymap::K_1 == C64Keyboard::C64_KEY_1,
+	"c64_keymap.h key numbers must match C64Keyboard::KeyCode");
 
-static C64KeyCombo g_activeCombo[256]; // per-vk pressed combo so key-up releases correctly
+static c64keymap::KeyboardMode g_kbd_mode = c64keymap::KeyboardMode::Symbolic;
+static c64keymap::KeyBindings g_kbd_bindings = c64keymap::default_bindings();
+static c64keymap::KeyResult g_activeCombo[256]; // per-vk pressed keys so key-up releases correctly
 
-static void C64Combo_Press(const C64KeyCombo& c)
+static void C64Combo_Press(const c64keymap::KeyResult& c)
 {
 	for (uint8_t i = 0; i < c.count; ++i) {
-		g_c64->key_down(c.keys[i]);
+		g_c64->key_down(static_cast<C64Keyboard::KeyCode>(c.keys[i]));
 	}
 }
 
-static void C64Combo_Release(const C64KeyCombo& c)
+static void C64Combo_Release(const c64keymap::KeyResult& c)
 {
 	for (int i = (int)c.count - 1; i >= 0; --i) {
-		g_c64->key_up(c.keys[i]);
+		g_c64->key_up(static_cast<C64Keyboard::KeyCode>(c.keys[i]));
 	}
-}
-
-static bool USKey_ToChar(int vk_key, bool shiftHeld, char& out_ch)
-{
-	// Letters
-	if (vk_key >= KEY_A && vk_key <= KEY_Z) {
-		out_ch = (char)((shiftHeld ? 'A' : 'a') + (vk_key - KEY_A));
-		return true;
-	}
-
-	// Digits row
-	if (vk_key >= KEY_0 && vk_key <= KEY_9) {
-		static const char unshift[10] = { '0','1','2','3','4','5','6','7','8','9' };
-		static const char shift[10]   = { ')','!','@','#','$','%','^','&','*','(' };
-		const int idx = vk_key - KEY_0;
-		out_ch = shiftHeld ? shift[idx] : unshift[idx];
-		return true;
-	}
-
-	// Space
-	if (vk_key == KEY_SPACE) { out_ch = ' '; return true; }
-
-	// Numpad operators
-	if (vk_key == VK_MULTIPLY) { out_ch = '*'; return true; }
-	if (vk_key == VK_ADD)      { out_ch = '+'; return true; }
-	if (vk_key == VK_SUBTRACT) { out_ch = '-'; return true; }
-	if (vk_key == VK_DIVIDE)   { out_ch = '/'; return true; }
-
-	// OEM keys (US)
-	switch (vk_key)
-	{
-		case KEY_MINUS:      out_ch = shiftHeld ? '_' : '-'; return true;
-		case KEY_EQUALS:     out_ch = shiftHeld ? '+' : '='; return true;
-		case KEY_OPENBRACE:  out_ch = shiftHeld ? '{' : '['; return true;
-		case KEY_CLOSEBRACE: out_ch = shiftHeld ? '}' : ']'; return true;
-		case KEY_BACKSLASH:  out_ch = shiftHeld ? '|' : '\\'; return true;
-		case KEY_SEMICOLON:  out_ch = shiftHeld ? ':' : ';'; return true;
-		case KEY_QUOTE:      out_ch = shiftHeld ? '"' : '\''; return true;
-		case KEY_COMMA:      out_ch = shiftHeld ? '<' : ','; return true;
-		case KEY_STOP:       out_ch = shiftHeld ? '>' : '.'; return true;
-		case KEY_SLASH:      out_ch = shiftHeld ? '?' : '/'; return true;
-		case KEY_TILDE:      out_ch = shiftHeld ? '~' : '`'; return true;
-		default: break;
-	}
-
-	return false;
-}
-
-static bool Char_ToC64Combo(char ch, C64KeyCombo& out)
-{
-	out.count = 0;
-
-	// Normalize letters for mapping.
-	if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
-
-	auto add = [&](C64Keyboard::KeyCode k) {
-		if (out.count < 4) out.keys[out.count++] = k;
-	};
-
-	auto addShift = [&](C64Keyboard::KeyCode base) {
-		add(C64Keyboard::C64_KEY_LSHIFT);
-		add(base);
-	};
-
-	switch (ch)
-	{
-		// Letters
-		case 'a': add(C64Keyboard::C64_KEY_A); return true;
-		case 'b': add(C64Keyboard::C64_KEY_B); return true;
-		case 'c': add(C64Keyboard::C64_KEY_C); return true;
-		case 'd': add(C64Keyboard::C64_KEY_D); return true;
-		case 'e': add(C64Keyboard::C64_KEY_E); return true;
-		case 'f': add(C64Keyboard::C64_KEY_F); return true;
-		case 'g': add(C64Keyboard::C64_KEY_G); return true;
-		case 'h': add(C64Keyboard::C64_KEY_H); return true;
-		case 'i': add(C64Keyboard::C64_KEY_I); return true;
-		case 'j': add(C64Keyboard::C64_KEY_J); return true;
-		case 'k': add(C64Keyboard::C64_KEY_K); return true;
-		case 'l': add(C64Keyboard::C64_KEY_L); return true;
-		case 'm': add(C64Keyboard::C64_KEY_M); return true;
-		case 'n': add(C64Keyboard::C64_KEY_N); return true;
-		case 'o': add(C64Keyboard::C64_KEY_O); return true;
-		case 'p': add(C64Keyboard::C64_KEY_P); return true;
-		case 'q': add(C64Keyboard::C64_KEY_Q); return true;
-		case 'r': add(C64Keyboard::C64_KEY_R); return true;
-		case 's': add(C64Keyboard::C64_KEY_S); return true;
-		case 't': add(C64Keyboard::C64_KEY_T); return true;
-		case 'u': add(C64Keyboard::C64_KEY_U); return true;
-		case 'v': add(C64Keyboard::C64_KEY_V); return true;
-		case 'w': add(C64Keyboard::C64_KEY_W); return true;
-		case 'x': add(C64Keyboard::C64_KEY_X); return true;
-		case 'y': add(C64Keyboard::C64_KEY_Y); return true;
-		case 'z': add(C64Keyboard::C64_KEY_Z); return true;
-
-		// Numbers
-		case '0': add(C64Keyboard::C64_KEY_0); return true;
-		case '1': add(C64Keyboard::C64_KEY_1); return true;
-		case '2': add(C64Keyboard::C64_KEY_2); return true;
-		case '3': add(C64Keyboard::C64_KEY_3); return true;
-		case '4': add(C64Keyboard::C64_KEY_4); return true;
-		case '5': add(C64Keyboard::C64_KEY_5); return true;
-		case '6': add(C64Keyboard::C64_KEY_6); return true;
-		case '7': add(C64Keyboard::C64_KEY_7); return true;
-		case '8': add(C64Keyboard::C64_KEY_8); return true;
-		case '9': add(C64Keyboard::C64_KEY_9); return true;
-
-		// Space
-		case ' ': add(C64Keyboard::C64_KEY_SPACE); return true;
-
-		// Shifted number-row symbols (C64: shift-1..shift-9)
-		case '!': addShift(C64Keyboard::C64_KEY_1); return true;
-		case '"': addShift(C64Keyboard::C64_KEY_2); return true; // force '"' to shift-2
-		case '#': addShift(C64Keyboard::C64_KEY_3); return true;
-		case '$': addShift(C64Keyboard::C64_KEY_4); return true;
-		case '%': addShift(C64Keyboard::C64_KEY_5); return true;
-		case '&': addShift(C64Keyboard::C64_KEY_6); return true;
-		case '\'': addShift(C64Keyboard::C64_KEY_7); return true;
-		case '(': addShift(C64Keyboard::C64_KEY_8); return true;
-		case ')': addShift(C64Keyboard::C64_KEY_9); return true;
-
-		// Special cases per VICE symbolic behavior
-		case '*': add(C64Keyboard::C64_KEY_ASTERISK); return true; // Shift+8 on PC -> C64 '*' key
-		case '@': add(C64Keyboard::C64_KEY_AT); return true;       // Shift+2 on PC -> C64 '@' key
-		case '^': add(C64Keyboard::C64_KEY_UPARROW); return true;  // '^' -> C64 up arrow
-		case '`': add(C64Keyboard::C64_KEY_LEFTARROW); return true;    // '`' -> C64 left arrow (back arrow)
-		case '\\': add(C64Keyboard::C64_KEY_POUND); return true; // '\\' -> C64 Pound key (often used for backslash)
-		case '|': addShift(C64Keyboard::C64_KEY_POUND); return true; // '|' -> Shift+Pound
-		case '~': addShift(C64Keyboard::C64_KEY_LEFTARROW); return true; // '~' -> Shift+Left Arrow (best-effort)
-		case '_': addShift(C64Keyboard::C64_KEY_MINUS); return true;
-
-		// Basic punctuation keys (direct)
-		case '+': add(C64Keyboard::C64_KEY_PLUS); return true;
-		case '-': add(C64Keyboard::C64_KEY_MINUS); return true;
-		case '=': add(C64Keyboard::C64_KEY_EQUALS); return true;
-		case ':': add(C64Keyboard::C64_KEY_COLON); return true;
-		case ';': add(C64Keyboard::C64_KEY_SEMICOLON); return true;
-		case ',': add(C64Keyboard::C64_KEY_COMMA); return true;
-		case '.': add(C64Keyboard::C64_KEY_PERIOD); return true;
-		case '/': add(C64Keyboard::C64_KEY_SLASH); return true;
-
-		// Shifted punctuation on C64
-		case '<': addShift(C64Keyboard::C64_KEY_COMMA); return true;
-		case '>': addShift(C64Keyboard::C64_KEY_PERIOD); return true;
-		case '?': addShift(C64Keyboard::C64_KEY_SLASH); return true;
-
-		// Brackets (C64 PETSCII: [ = shift-: , ] = shift-; )
-		case '[': addShift(C64Keyboard::C64_KEY_COLON); return true;
-		case ']': addShift(C64Keyboard::C64_KEY_SEMICOLON); return true;
-
-		default: break;
-	}
-
-	return false;
-}
-
-static bool VK_ToC64Combo(int vk_key, int action, bool shiftHeld, C64KeyCombo& out)
-{
-	out.count = 0;
-
-	auto add = [&](C64Keyboard::KeyCode k) {
-		if (out.count < 4) out.keys[out.count++] = k;
-	};
-
-	// VICE default: Esc = RUN/STOP
-	if (vk_key == KEY_ESC) { add(C64Keyboard::C64_KEY_STOP); return true; }
-
-	// Tab = Commodore key (C=)
-	if (vk_key == KEY_TAB) { add(C64Keyboard::C64_KEY_CBM); return true; }
-
-	// Left/Right Ctrl -> C64 Ctrl
-	if (vk_key == KEY_LCONTROL || vk_key == KEY_RCONTROL) { add(C64Keyboard::C64_KEY_CTRL); return true; }
-
-	// Return / Backspace / Home
-	if (vk_key == KEY_ENTER || vk_key == KEY_ENTER_PAD) { add(C64Keyboard::C64_KEY_RETURN); return true; }
-	if (vk_key == KEY_BACKSPACE) { add(C64Keyboard::C64_KEY_DEL); return true; }
-
-	// Home = CLR/HOME
-	if (vk_key == KEY_HOME) { add(C64Keyboard::C64_KEY_HOME); return true; }
-
-	// End = Left Arrow (common VICE symbolic default)
-	if (vk_key == KEY_END) { add(C64Keyboard::C64_KEY_LEFTARROW); return true; }
-
-	// PageUp = Up Arrow (best-effort)
-	if (vk_key == KEY_PGUP) { add(C64Keyboard::C64_KEY_UPARROW); return true; }
-
-	// Insert = Shift + INST/DEL (C64 uses Shift+Del for insert)
-	if (vk_key == KEY_INSERT) {
-		add(C64Keyboard::C64_KEY_LSHIFT);
-		add(C64Keyboard::C64_KEY_DEL);
-		return true;
-	}
-
-	// Arrow keys map to C64 cursor key pair (UD, LR) with shift for up/left
-	if (vk_key == KEY_UP)    { add(C64Keyboard::C64_KEY_LSHIFT); add(C64Keyboard::C64_KEY_CRSR_UD); return true; }
-	if (vk_key == KEY_DOWN)  { add(C64Keyboard::C64_KEY_CRSR_UD); return true; }
-	if (vk_key == KEY_LEFT)  { add(C64Keyboard::C64_KEY_LSHIFT); add(C64Keyboard::C64_KEY_CRSR_LR); return true; }
-	if (vk_key == KEY_RIGHT) { add(C64Keyboard::C64_KEY_CRSR_LR); return true; }
-
-	// Function keys (C64 has 4 physical, shift gives even ones)
-	if (vk_key == KEY_F1) { add(C64Keyboard::C64_KEY_F1); return true; }
-	if (vk_key == KEY_F2) { add(C64Keyboard::C64_KEY_LSHIFT); add(C64Keyboard::C64_KEY_F1); return true; }
-	if (vk_key == KEY_F3) { add(C64Keyboard::C64_KEY_F3); return true; }
-	if (vk_key == KEY_F4) { add(C64Keyboard::C64_KEY_LSHIFT); add(C64Keyboard::C64_KEY_F3); return true; }
-	if (vk_key == KEY_F5) { add(C64Keyboard::C64_KEY_F5); return true; }
-	if (vk_key == KEY_F6) { add(C64Keyboard::C64_KEY_LSHIFT); add(C64Keyboard::C64_KEY_F5); return true; }
-	if (vk_key == KEY_F7) { add(C64Keyboard::C64_KEY_F7); return true; }
-	if (vk_key == KEY_F8) { add(C64Keyboard::C64_KEY_LSHIFT); add(C64Keyboard::C64_KEY_F7); return true; }
-
-	// Directly map the C64 dedicated keys where possible.
-	// (Raw input provides these as OEM keys in US layout.)
-	// '*' and '@' are handled by the printable-char path below.
-
-	// Printable keys: map by resulting US character (symbolic mapping).
-	char ch = 0;
-	if (USKey_ToChar(vk_key, shiftHeld, ch)) {
-		return Char_ToC64Combo(ch, out);
-	}
-
-	return false;
 }
 
 void InitKeyboardMapping()
 {
-	LOG_INFO("Keyboard mapping: VICE default (symbolic, US) enabled (RawInput).");
-
 	// Clear per-vk active combos.
 	for (int i = 0; i < 256; ++i) {
-		g_activeCombo[i].count = 0;
+		g_activeCombo[i] = c64keymap::KeyResult();
 	}
 }
+
+static void LoadKeyboardSettings()
+{
+	g_kbd_mode = c64keymap::mode_from_name(get_config_string(std::string("Keyboard"), std::string("Mode"), std::string("symbolic")));
+	g_kbd_bindings = c64keymap::deserialize_bindings(get_config_string(std::string("Keyboard"), std::string("Bindings"), std::string()));
+	LOG_INFO("Loaded ini: Keyboard.Mode=%s, %d key override(s)", c64keymap::mode_name(g_kbd_mode),
+		(int)std::count_if(g_kbd_bindings.begin(), g_kbd_bindings.end(), [](int a) { return a != c64keymap::ACTION_DEFAULT; }));
+}
+
 
 // =============================================================================
 // PUBLIC INTERFACE IMPLEMENTATION
@@ -644,14 +427,13 @@ void App_KeyCallback(int vk_key, int scancode, int action, int mods)
 	if (vk_key < 0 || vk_key >= 256) return;
 
 	// -------------------------------------------------------------------------
-	// RESTORE (VICE default: F12)
+	// KEY UP: release whatever this vk_key pressed on its key-down, whatever the
+	// layout, bindings, joystick scheme or Shift state are now.
 	// -------------------------------------------------------------------------
-	// RESTORE is not part of the keyboard matrix; it triggers NMI.
-	// We only trigger on key-down.
-	if (vk_key == KEY_F12) {
-		if (action == 1) {
-			LOG_DEBUG("RESTORE: NMI (F12)");
-			g_c64->bus.press_restore();   // pulses the /NMI line shared with CIA2
+	if (action == 0) {
+		if (g_activeCombo[vk_key].count > 0) {
+			C64Combo_Release(g_activeCombo[vk_key]);
+			g_activeCombo[vk_key].count = 0;
 		}
 		return;
 	}
@@ -664,29 +446,54 @@ void App_KeyCallback(int vk_key, int scancode, int action, int mods)
 		return;
 	}
 
-	// We need shift state for symbolic mapping, but we do NOT pass Shift through.
+	// -------------------------------------------------------------------------
+	// KEY DOWN: ask the key map what this key does (layout + overrides).
+	// -------------------------------------------------------------------------
+	// Symbolic layout needs the Shift state; the PC Shift keys are not passed on.
 	const bool shiftHeld = (g_keys[KEY_LSHIFT] || g_keys[KEY_RSHIFT]) ? true : false;
+	const c64keymap::KeyResult result = c64keymap::resolve_key(g_kbd_mode, g_kbd_bindings, vk_key, shiftHeld);
 
-	// -------------------------------------------------------------------------
-	// KEY UP: release whatever combo we synthesized for this vk_key
-	// -------------------------------------------------------------------------
-	if (action == 0) {
-		if (g_activeCombo[vk_key].count > 0) {
-			C64Combo_Release(g_activeCombo[vk_key]);
-			g_activeCombo[vk_key].count = 0;
-		}
-		return;
+	// RESTORE is not part of the keyboard matrix; it triggers NMI, on key-down only
+	// (default key F12).
+	if (result.restore) {
+		LOG_DEBUG("RESTORE: NMI (vk %d)", vk_key);
+		g_c64->bus.press_restore();   // pulses the /NMI line shared with CIA2
 	}
 
-	// -------------------------------------------------------------------------
-	// KEY DOWN: synthesize the proper C64 combo for this vk_key
-	// -------------------------------------------------------------------------
-	C64KeyCombo combo{};
-	if (VK_ToC64Combo(vk_key, action, shiftHeld, combo) && combo.count > 0) {
-		C64Combo_Press(combo);
-		g_activeCombo[vk_key] = combo;
+	if (result.count > 0) {
+		// A repeated key-down must not leave an earlier press behind.
+		if (g_activeCombo[vk_key].count > 0) C64Combo_Release(g_activeCombo[vk_key]);
+		C64Combo_Press(result);
+		g_activeCombo[vk_key] = result;
 	}
 }
+
+// =============================================================================
+// KEYBOARD SETTINGS API (emulation thread)
+// =============================================================================
+
+void App_SetKeyboardMode(int mode)
+{
+	const c64keymap::KeyboardMode m = mode == (int)c64keymap::KeyboardMode::Positional
+		? c64keymap::KeyboardMode::Positional : c64keymap::KeyboardMode::Symbolic;
+	App_ReleaseInput();
+	g_kbd_mode = m;
+	set_config_string("Keyboard", "Mode", c64keymap::mode_name(g_kbd_mode));
+	LOG_INFO("Keyboard layout set to %s", c64keymap::mode_name(g_kbd_mode));
+}
+
+int App_GetKeyboardMode() { return (int)g_kbd_mode; }
+
+void App_SetKeyBindings(const std::string& serialized)
+{
+	App_ReleaseInput();
+	g_kbd_bindings = c64keymap::deserialize_bindings(serialized);
+	const std::string text = c64keymap::serialize_bindings(g_kbd_bindings);
+	set_config_string("Keyboard", "Bindings", text);
+	LOG_INFO("Keyboard overrides saved: %s", text.empty() ? "(none)" : text.c_str());
+}
+
+std::string App_GetKeyBindings() { return c64keymap::serialize_bindings(g_kbd_bindings); }
 
 
 // =============================================================================
@@ -729,6 +536,8 @@ bool App_Init() {
 		else
 			g_joy_scheme = JOY_SCHEME_ARROWS;
 		LOG_INFO("Loaded ini: Joystick.KeyScheme=%d", (int)g_joy_scheme);
+
+		LoadKeyboardSettings();
 
 		// Custom joystick keys (only meaningful when scheme is CUSTOM, but always load)
 		g_joy_custom.key_up    = get_config_int("Joystick", "KeyUp",    VK_UP);

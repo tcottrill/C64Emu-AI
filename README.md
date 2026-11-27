@@ -238,6 +238,12 @@ These are the standard Commodore 64 ROM files. They must be obtained legally fro
 | ` (Backtick) | ← (Left Arrow) |
 | \ | £ (Pound) |
 
+The table above is the default *Symbolic* layout: the character your key types is what the C64 receives.
+**Settings > Keyboard...** (wxWidgets frontend) switches to the *Positional* layout, where every PC key is
+the C64 key in the same place (Tab = CTRL, Esc = RUN/STOP, `[` = @, the PC Shift keys are the C64 SHIFT keys),
+and lets you give any single key its own C64 key, a C64 key with SHIFT, RESTORE (F12 by default) or nothing.
+The choice is saved in the ini (`[Keyboard]` `Mode` and `Bindings`), which the original Win32 frontend also reads.
+
 ---
 
 ## Joystick Controls

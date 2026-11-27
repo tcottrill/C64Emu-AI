@@ -19,7 +19,7 @@ void Worker::post(Command command) {
 Snapshot Worker::snapshot() { std::lock_guard<std::mutex> lock(mutex_); return snapshot_; }
 void Worker::run(Options options) {
     Snapshot state;
-    bool active=true, paused=false, audio_paused=false;
+    bool active=true, paused=false, audio_paused=false, bindings_dirty=true;
     try {
         SetIniFile(options.config.c_str());
         state.scale=std::clamp(get_config_int("Display","Scale",3),1,4);
@@ -96,6 +96,7 @@ void Worker::run(Options options) {
                 case Action::Custom: App_ReleaseInput(); App_SetJoystickKeys(c.keys); break;
                 case Action::Scale: state.scale=std::clamp(c.value,1,4); set_config_int("Display","Scale",state.scale); break;
                 case Action::Warp: App_ToggleWarp(); break;
+                case Action::Keyboard: App_SetKeyboardMode(c.value); App_SetKeyBindings(c.path); bindings_dirty=true; break;
                 case Action::Monitor:
                     set_config_int("main","starting_monitor",c.value);
                     set_config_string("main","starting_monitor_id",c.path.c_str());
@@ -111,6 +112,7 @@ void Worker::run(Options options) {
                         state.notice="ROM folder saved. It will be used the next time the emulator starts.";
                         ++state.notice_revision;
                     } else if(boot(c.path)) {
+                        bindings_dirty=true;       // the boot read the keyboard settings from the ini
                         set_config_string("Paths","RomDir",c.path.c_str());
                         state.error.clear();
                     } else {
@@ -131,6 +133,8 @@ void Worker::run(Options options) {
             const bool due=now>=deadline;
             if(state.loaded && !state.paused && due) App_Update();
             state.pal=App_IsPAL(); state.lle=App_IsDriveLLE(); state.lle_available=App_DriveLLEAvailable();
+            state.keyboard_mode=App_GetKeyboardMode();
+            if(bindings_dirty) { state.key_bindings=App_GetKeyBindings(); bindings_dirty=false; }   // only rebuilt after a change
             state.port=App_GetJoystickPort(); state.scheme=App_GetJoystickKeyScheme(); state.keys=App_GetJoystickKeys();
             state.frames=App_FrameCount(); state.warp=App_WarpActive();
             state.basic_ready=App_BasicReady();

@@ -1,5 +1,6 @@
 #include "gl_view.h"      // pulls in glew.h, which must precede wx's GL headers
 #include "tv_dialog.h"
+#include "keyboard_dialog.h"
 #include <wx/wx.h>
 #include <wx/display.h>
 #include <wx/glcanvas.h>
@@ -37,7 +38,7 @@ using namespace frontend;
 namespace {
 enum { Cart=wxID_HIGHEST+1,Eject,Prg,Disk,Reset,Pause,Shot,Pal,Ntsc,Lle,Hle,
        Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp,RomDir,PauseInactive,CaptureClick,
-       FilterSmooth,FilterSharp,FilterCrisp,FilterTv,TvSettings,Open };
+       FilterSmooth,FilterSharp,FilterCrisp,FilterTv,TvSettings,Open,KeyboardSettings };
 // Saved names of the Settings > Screen Type choices, in menu order (they match ScreenType).
 const char* const filter_names[]={"smooth","sharp","crisp","tv"};
 Options options;
@@ -53,6 +54,7 @@ std::string tv_user_preset_name;                // --tv-preset NAME: a user pres
 const TvPreset* tv_user_preset=nullptr;         // resolved in OnInit once the data folder is known
 std::vector<TvPreset> tv_user_presets;
 bool smoke_tv_dialog=false;   // --tv-dialog: open the TV settings at start (the smoke capture then shows them)
+bool smoke_keyboard_dialog=false;   // --keyboard-dialog: open the Keyboard settings once the worker is ready (the smoke capture shows them)
 wxString smoke_screenshot;
 int result_code=0;
 int initial_scale=3;
@@ -185,6 +187,7 @@ class MainFrame final:public wxFrame {
     uint64_t shown_error_=0;
     uint64_t shown_notice_=0;
     bool captured_=false;
+    bool smoke_keyboard_opened_=false;
     bool pause_inactive_=true;       // Settings > Pause When Inactive
     bool capture_on_click_=false;    // Settings > Capture Mouse on Click
     int filter_=0;                   // Settings > Screen Type: 0 smooth, 1 sharp, 2 crisp, 3 tv
@@ -218,6 +221,7 @@ public:
         settings->AppendSubMenu(port,"Joystick &Port");
         auto keys=new wxMenu; keys->AppendRadioItem(Arrows,"&Arrows + RCtrl"); keys->AppendRadioItem(Wasd,"&WASD + Space");
         keys->AppendRadioItem(Numpad,"&Numpad"); keys->AppendRadioItem(Custom,"&Custom..."); settings->AppendSubMenu(keys,"Joystick &Keys");
+        settings->Append(KeyboardSettings,"&Keyboard...");
         settings->Append(Fullscreen,"Toggle &Fullscreen\tAlt+Enter"); settings->Append(Warp,"Toggle &Warp\tF11");
         // Window behaviour, kept with the theme in wxConfig (they are not emulator settings).
         pause_inactive_=wxConfigBase::Get()->ReadBool("pause_when_inactive",true);
@@ -542,6 +546,16 @@ public:
     }
     void destroy_tv_dialog(){if(tv_dialog_){tv_dialog_->Destroy();tv_dialog_=nullptr;}}
     void show_about(){begin_modal();showAbout(this);end_modal();}
+    // Settings > Keyboard: modal, so the emulator pauses and no key reaches the C64. The dialog edits a
+    // draft; OK sends it to the worker (which saves it in the ini), Cancel changes nothing.
+    void show_keyboard_dialog() {
+        begin_modal();
+        const JoystickKeyConfig& joy=state_.keys;
+        KeyboardDialog dialog(this,state_.keyboard_mode,state_.key_bindings,{joy.key_up,joy.key_down,joy.key_left,joy.key_right,joy.key_fire});
+        // --smoke-test ends the dialog from outside and must leave the settings alone.
+        if(dialog.ShowModal()==wxID_OK&&!house_smoke){Command c{Action::Keyboard,dialog.mode()};c.path=dialog.bindings();worker_.post(c);}
+        end_modal();
+    }
     // Saves what a window draws as a PNG (smoke tests), as FreeSnip's saveWindow.
     static void save_window(wxTopLevelWindow* window,const wxString& path) {
 #ifdef __WXGTK__
@@ -622,6 +636,7 @@ public:
 #endif
         if(id==Custom){custom_keys();return;}
         if(id==TvSettings){show_tv_dialog();return;}
+        if(id==KeyboardSettings){show_keyboard_dialog();return;}
         if(id>=FilterSmooth&&id<=FilterTv) {
             filter_=id-FilterSmooth;
             wxConfigBase::Get()->Write("scaling_filter",wxString(filter_names[filter_]));
@@ -679,7 +694,9 @@ public:
         // box, or re-enter the smoke sequence, while a dialog is up.
         if(modal_)return;
         if(!smoke_output.empty()){smoke();return;}
-        if(house_smoke)return;               // runs without ROMs: no error boxes
+        // --keyboard-dialog: open it once, as soon as the worker has published the keyboard settings.
+        if(house_smoke&&smoke_keyboard_dialog&&!smoke_keyboard_opened_){smoke_keyboard_opened_=true;CallAfter([this]{if(!closing_&&!IsBeingDeleted())show_keyboard_dialog();});}
+        if(house_smoke)return;              // runs without ROMs: no error boxes
         if(!state_.error.empty()&&shown_error_!=state_.error_revision){shown_error_=state_.error_revision;begin_modal();wxMessageBox(wxString::FromUTF8(state_.error),"C64 Emulator",wxOK|wxICON_ERROR,this);end_modal();}
         if(!state_.notice.empty()&&shown_notice_!=state_.notice_revision){shown_notice_=state_.notice_revision;begin_modal();wxMessageBox(wxString::FromUTF8(state_.notice),"C64 Emulator",wxOK|wxICON_INFORMATION,this);end_modal();}
     }
@@ -757,10 +774,10 @@ public:
                 if(value.ToLong(&n)){if(n<0||n>=GlView::tv_preset_count){wxMessageBox(wxString::Format("--tv-preset takes a number from 0 to %d, or the name of a preset you saved.",GlView::tv_preset_count-1),"C64 Emulator",wxOK|wxICON_ERROR);return false;}tv_preset_override=int(n);}
                 else if(value.empty()){wxMessageBox("--tv-preset needs a number from 0 to "+wxString::Format("%d",GlView::tv_preset_count-1)+", or the name of a preset you saved.","C64 Emulator",wxOK|wxICON_ERROR);return false;}
                 else tv_user_preset_name=value.ToUTF8().data();}
-            else if(arg=="--tv-dialog")smoke_tv_dialog=true;
+            else if(arg=="--tv-dialog")smoke_tv_dialog=true;else if(arg=="--keyboard-dialog")smoke_keyboard_dialog=true;
             else if(arg=="--smoke-test")house_smoke=true;else if(arg=="--about")smoke_about=true;else if(arg=="--smoke-ms")smoke_delay_ms=atoi(next().c_str());else if(arg=="--screenshot")smoke_screenshot=wxString::FromUTF8(next());
             else if(arg=="--smoke")smoke_output=next();else if(arg=="--silent")options.silent=true;else if(arg=="-cycle"||arg=="/cycle"||arg=="--cycle")options.cycle=true;
-            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [--smooth | --sharp | --crisp | --tv] [--tv-preset N|NAME] [--tv-dialog] [FILE]\n\n--tv-preset: TV look, for this run only: N is 0 Good monitor, 1 Family TV, 2 Worn out; NAME is a preset you saved in TV Settings (the tv-presets folder). --tv-dialog: open TV Settings at start.\n\nTesting: --smoke-test [--about] [--screenshot PNG] [--smoke-ms N]","C64Emu");return false;}
+            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [--smooth | --sharp | --crisp | --tv] [--tv-preset N|NAME] [--tv-dialog] [--keyboard-dialog] [FILE]\n\n--tv-preset: TV look, for this run only: N is 0 Good monitor, 1 Family TV, 2 Worn out; NAME is a preset you saved in TV Settings (the tv-presets folder). --tv-dialog: open TV Settings at start.\n\nTesting: --smoke-test [--about] [--keyboard-dialog] [--screenshot PNG] [--smoke-ms N]\n--keyboard-dialog: with --smoke-test, open Settings > Keyboard and capture it.","C64Emu");return false;}
             else if(arg.StartsWith("-")){wxMessageBox("Unknown option: "+arg+"\nRun with --help for the list of options.","C64 Emulator",wxOK|wxICON_ERROR);return false;}
             else options.startup=arg.ToUTF8().data();}
         if(!options.startup.empty())options.startup=std::filesystem::absolute(std::filesystem::u8path(options.startup)).u8string();

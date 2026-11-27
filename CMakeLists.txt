@@ -41,7 +41,7 @@ else()
   target_sources(c64_audio PRIVATE host/audio/linux/alsa_backend.cpp host/audio/linux/audio_3d_null.cpp)
   target_link_libraries(c64_audio PUBLIC ALSA::ALSA)
 endif()
-add_library(c64_host c64_emu.cpp iniFile.cpp frontend/worker.cpp frontend/file_kind.cpp)
+add_library(c64_host c64_emu.cpp c64_keymap.cpp iniFile.cpp frontend/worker.cpp frontend/file_kind.cpp)
 target_compile_definitions(c64_host PUBLIC C64_WX)
 target_link_libraries(c64_host PUBLIC c64_core c64_audio)
 
@@ -56,6 +56,10 @@ if(BUILD_TESTING)
   target_link_libraries(test_file_kind PRIVATE c64_host)
   target_include_directories(test_file_kind PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   add_test(NAME file_kind COMMAND test_file_kind WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+  add_executable(test_keymap tests/test_keymap.cpp)
+  target_link_libraries(test_keymap PRIVATE c64_host)
+  target_include_directories(test_keymap PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  add_test(NAME keymap COMMAND test_keymap WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
   add_executable(test_disk_load tests/test_disk_load.cpp)
   target_link_libraries(test_disk_load PRIVATE c64_core)
   add_executable(diag_save tests/diag_save.cpp)
@@ -152,7 +156,7 @@ if(NOT WIN32)
   target_link_libraries(c64_glew PUBLIC OpenGL::EGL)
 endif()
 
-set(sources frontend/app.cpp frontend/about.cpp frontend/image.cpp frontend/gl_view.cpp frontend/tv_dialog.cpp frontend/tv_presets.cpp)
+set(sources frontend/app.cpp frontend/about.cpp frontend/image.cpp frontend/gl_view.cpp frontend/tv_dialog.cpp frontend/tv_presets.cpp frontend/keyboard_dialog.cpp)
 # PNGs compiled in as byte arrays: the app icon at 256 px (made by tools/make-icons.py),
 # which appIconImage scales for the window and About box, and the Ko-fi cup logo for the
 # Ko-fi button (the rest of the button is drawn).

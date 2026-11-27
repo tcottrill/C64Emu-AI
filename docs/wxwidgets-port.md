@@ -92,6 +92,23 @@ starting_monitor_id=
 
 The wx frontend also accepts `--monitor N` (`-monitor N`) and `--monitor-id ID` (`-monitorid ID`) as session overrides. A numeric override clears the saved ID for that launch. The ID is matched first when provided. Literal `#` separators in saved IDs are preserved by the INI reader. Normal fullscreen entry stays on the window's current monitor.
 
+## Keyboard
+
+What a PC key does on the C64 is decided in one place, `c64_keymap.cpp` (pure logic, unit-tested by `tests/test_keymap.cpp`): `resolve_key(mode, bindings, vk, shift_held)` is used both for live input (`App_KeyCallback` on the emulation thread) and for the key caps of the dialog, so the picture is what typing does. Two layouts:
+
+- **Symbolic** (default): the character your key types is what the C64 gets (Shift+2 is `@`, Shift+' is `"`); C64 SHIFT is added only when that character needs it and the PC Shift keys send nothing.
+- **Positional**: every key is the C64 key in the same place on a US keyboard (Tab = CTRL, Esc = RUN/STOP, `[` = @, left Ctrl = C=) and the PC Shift keys are the C64 SHIFT keys.
+
+On top of either layout any key can be overridden: a C64 key, a C64 key with SHIFT held, RESTORE or nothing. F12 is RESTORE until it is rebound. F10, F11, Alt, the Windows/menu keys and the five keys of the current joystick scheme cannot be rebound. **Settings > Keyboard...** opens a modal dialog (the emulator pauses): a picture of a US keyboard of buttons, click a key and choose its action; OK applies, Cancel discards, Restore Defaults clears the overrides. The choice is posted to the worker (`Action::Keyboard`) and saved in the ini:
+
+```ini
+[Keyboard]
+Mode=symbolic
+Bindings=27:64,112:5
+```
+
+`Bindings` lists only the changed keys as `virtual-key:action` pairs (action 0 none, 1..64 a C64 key, 101..164 the same with SHIFT, 200 RESTORE); malformed pairs are ignored. The legacy Win32 frontend has no dialog but reads the same settings. `--smoke-test --keyboard-dialog` opens the dialog for a screenshot.
+
 ## Follow-up GUI parity audit
 
 Compared `WindowCode.cpp`, `C64Emu.rc`, Raw Input handling and file-dialog paths against the shared frontend. The following omissions were found and restored:

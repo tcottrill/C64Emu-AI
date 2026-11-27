@@ -22,6 +22,9 @@
     <ClCompile Include="c64_emu.cpp">
       <Filter>Source Files\Emu</Filter>
     </ClCompile>
+    <ClCompile Include="c64_keymap.cpp">
+      <Filter>Source Files\Emu</Filter>
+    </ClCompile>
     <ClCompile Include="cia_6526.cpp">
       <Filter>Source Files\Emu</Filter>
     </ClCompile>
@@ -103,6 +106,9 @@
       <Filter>Source Files\Emu</Filter>
     </ClInclude>
     <ClInclude Include="c64_emu.h">
+      <Filter>Source Files\Emu</Filter>
+    </ClInclude>
+    <ClInclude Include="c64_keymap.h">
       <Filter>Source Files\Emu</Filter>
     </ClInclude>
     <ClInclude Include="cia_6526.h">
