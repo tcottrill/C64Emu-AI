@@ -282,14 +282,17 @@ public:
 	bool frame_done = false;            // set by world_tick when the VIC completes a frame
 	static bool cpu_cycle_thunk(void* user) { return static_cast<C64Bus*>(user)->world_tick(); }
 	// True while the low-level drive is spinning (seeking/reading) -> drives auto-warp.
-	// "Loading" = motor on AND serial traffic within the last half second. The
-	// motor alone keeps spinning for seconds after a load, and games start their
-	// digi speech/music in that window - warping there shreds the audio.
+	// "Loading" = motor on AND either serial traffic within the last half second
+	// or a disk job queued in the drive (a long seek or header search keeps the
+	// bus silent for longer than that). The motor alone keeps spinning for
+	// seconds after a load, and games start their digi speech/music in that
+	// window - warping there shreds the audio - so the motor is not enough.
 	static constexpr uint32_t IEC_QUIET_LIMIT = 500000;   // C64 cycles (~0.5 s)
 	uint32_t iec_quiet_cycles = 0x7FFFFFFF;
 	uint8_t  iec_last_state = 0;
 	bool drive_active() const {
-		return drive_mode == DRIVE_LLE && drive_lle.motor_on() && iec_quiet_cycles < IEC_QUIET_LIMIT;
+		return drive_mode == DRIVE_LLE && drive_lle.motor_on() &&
+			(iec_quiet_cycles < IEC_QUIET_LIMIT || drive_lle.job_pending());
 	}
 	const uint32_t* get_frame_buffer() const { return vic.frame_buffer; }
 	void reset();

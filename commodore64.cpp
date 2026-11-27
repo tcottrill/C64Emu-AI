@@ -899,10 +899,14 @@ void C64Bus::reset() {
 		for (int j = 64; j < 128; j++) ram[i + j] = 0xFF;
 	}
 
-	// Power-on defaults for the 6510 port.
-	// DDR=$2F, PORT=$37 yields LORAM=1, HIRAM=1, CHAREN=1.
-	cpu_ddr = 0x2F;
-	cpu_port_val = 0x37;
+	// Reset state of the 6510 port: direction register and output latch are
+	// both cleared (VICE c64pla reset: pport.dir = pport.data = 0), which is
+	// also what the CPU core holds after reset6502(). All lines are inputs, the
+	// pull-ups give LORAM=HIRAM=CHAREN=1, so the KERNAL is mapped in. This is
+	// why the KERNAL writes $01 before $00: writing the DDR first would drive
+	// the still-zero latch onto the banking lines.
+	cpu_ddr = 0x00;
+	cpu_port_val = 0x00;
 	cpu_port_dir = cpu_ddr;
 	cpu_port_data = cpu_port_val;
 

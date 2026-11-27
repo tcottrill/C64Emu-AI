@@ -75,6 +75,47 @@ static void run_all() {
     std::ifstream wf(path,std::ios::binary); std::vector<uint8_t> written((std::istreambuf_iterator<char>(wf)),{});
     wf.close();
     for(int b=0;b<4;++b)CHECK_EQ(written[22+b],0xa0+b);
+    // Those four bytes now carry zone 3 and the rest of the track zone 0: the
+    // mixed map needs a speed block, which is appended to the image.
+    CHECK_EQ(written.size(),old.size()+16);                 // ceil(64 / 4) block bytes
+    CHECK_EQ(written[16]|(written[17]<<8),(int)old.size()); // table entry -> the new block
+    CHECK_EQ(written[old.size()],0xff);                     // bytes 0-3: zone 3
+    CHECK_EQ(written[old.size()+1],0x00);                   // bytes 4-7: zone 0
+    { GCRDisk mixed; CHECK(mixed.mount_d64(path)); }         // and the image still mounts
+
+    // A track rewritten at another density reads back at that density, in
+    // this session and after the image is saved and reopened.
+    save(path,old);
+    std::vector<uint8_t> pattern(64);
+    const uint8_t stable_bytes[]={0x55,0x56,0x59,0x5a};
+    for(int i=0;i<64;++i)pattern[i]=stable_bytes[i%4];
+    pattern[0]=pattern[1]=0xff;pattern[2]=0x52;              // SYNC, then a marker byte
+    auto read_after_sync=[&](GCRDisk& disk) {
+        std::vector<uint8_t> got;bool synced=false;
+        for(int c=0;c<3*64*26 && got.size()<12;++c) {
+            const bool ready=disk.tick_surface();
+            if(disk.sync_active()){synced=true;got.clear();}
+            else if(synced && ready)got.push_back(disk.current_byte());
+        }
+        return got;
+    };
+    GCRDisk rewrite; CHECK(rewrite.mount_d64(path));rewrite.set_track(1);rewrite.set_density(3);
+    for(int b=0;b<64;++b) {
+        int count=0; do { ++count; } while(!rewrite.tick_surface(true) && count<100);
+        rewrite.write_byte_at_head(pattern[b]);
+    }
+    auto got=read_after_sync(rewrite);
+    CHECK_EQ(got.size(),12u);
+    for(size_t i=0;i<got.size();++i)CHECK_EQ(got[i],pattern[2+i]);
+    rewrite.flush_track(); CHECK(rewrite.flush_to_file());
+    std::ifstream rf(path,std::ios::binary); std::vector<uint8_t> saved((std::istreambuf_iterator<char>(rf)),{});
+    rf.close();
+    CHECK_EQ(saved.size(),old.size());                       // one zone for the whole track:
+    CHECK_EQ(saved[16],3);                                   // just the table entry changes
+    GCRDisk again; CHECK(again.mount_d64(path));again.set_track(1);again.set_density(3);
+    got=read_after_sync(again);
+    CHECK_EQ(got.size(),12u);
+    for(size_t i=0;i<got.size();++i)CHECK_EQ(got[i],pattern[2+i]);
     // Some images alias the same track data from two half-track entries.
     auto alias=fixture(false);alias.insert(alias.begin()+20,8,0);
     alias[9]=2;put32(alias,12,28);put32(alias,16,28);put32(alias,20,3);put32(alias,24,3);

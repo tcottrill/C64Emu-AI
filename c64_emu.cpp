@@ -1005,10 +1005,17 @@ bool App_LoadRom(const std::string& path) {
 bool App_LoadPRG(const std::string& path) { return g_c64 && g_c64->load_prg(path, true); }
 bool App_BasicReady() {
     if (!g_c64) return false;
-    const uint8_t ready[] = {18,5,1,4,25,46};
-    for (int i=0x400; i<=0x7e8-6; ++i)
-        if (std::memcmp(g_c64->bus.ram+i,ready,sizeof(ready))==0) return true;
-    return false;
+    // BASIC is waiting for input when "READY." is the line just above the
+    // cursor, the cursor is in column 0 and the keyboard buffer is empty. A
+    // stale READY. further up the screen, with a program running below it, does
+    // not count. The screen address comes from the KERNAL variable, not $0400.
+    const uint8_t* ram = g_c64->bus.ram;
+    const uint8_t ready[] = {18,5,1,4,25,46};       // screen codes for READY.
+    const int row = ram[0xD6];                      // cursor row, 0-24
+    if (row < 1 || row > 24 || ram[0xD3] != 0 || ram[0xC6] != 0) return false;
+    const unsigned line_above = (unsigned(ram[0x0288]) << 8) + unsigned(row - 1) * 40;
+    if (line_above + sizeof(ready) > 0x10000) return false;
+    return std::memcmp(ram + line_above, ready, sizeof(ready)) == 0;
 }
 bool App_KeyboardReleased() {
     for (bool key : g_keys) if (key) return false;

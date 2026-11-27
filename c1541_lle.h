@@ -51,6 +51,12 @@ public:
     bool motor_on() const {   // VIA2 PB2 spindle (only meaningful when driven)
         return (via2.getORB() & via2.getDDRB() & 0x04) != 0;
     }
+    // True while the DOS disk controller has work queued: a job code (bit 7
+    // set) in the job queue at $00-$05. It covers seeks, header searches and
+    // read retries, when the serial bus is silent but a load is still going on.
+    bool job_pending() const {
+        return ((ram[0] | ram[1] | ram[2] | ram[3] | ram[4] | ram[5]) & 0x80) != 0;
+    }
 
     // Inspection (tests/debug)
     uint16_t cpu_pc() const { return cpu ? cpu->get_pc() : 0; }

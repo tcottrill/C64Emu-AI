@@ -494,12 +494,10 @@ void CIA_6526::set_cnt_input(bool high) {
 }
 
 void CIA_6526::serial_direction_change(bool output) {
-	// Changing direction during a partial byte can generate an SDR flag even
-	// though no complete byte went over the wire (6526 direction-switch quirk).
-	const unsigned remaining = (cra & 0x40) ? tx_edges : rx_edges;
-	if ((remaining > 1 && remaining < 15) ||
-		(remaining == 15 && !(cnt_history & 4)))
-		serial_irq_pipe |= 2;
+	// A direction switch abandons the byte in progress without an SDR flag.
+	// The one exception is the 6526 quirk below (VICE strange_extra_sdr_flags,
+	// VICE bug 1219): leaving output mode at certain CNT phases arms a flag
+	// that is raised when the port is switched back to output.
 	if (!output) {
 		// The old 6526 also looks at the current CNT level (bit 0); the
 		// 6526A only at the two before it (VICE strange_extra_sdr_flags).
@@ -527,7 +525,9 @@ void CIA_6526::serial_cycle() {
 	if (cra & 0x40) {
 		// Suppress repeated zero-latch underflows without an intervening low
 		// timer-output cycle; otherwise CNT would exceed the chip's max rate.
-		if (ta.underflow && !ta_underflow_previous && tx_edges) tx_clock_pipe |= 2;
+		// CNT toggles in the cycle after the underflow (VICE ciacore_intta:
+		// TOGGLE_CNT1 is scheduled in the underflow cycle and acts one later).
+		if (ta.underflow && !ta_underflow_previous && tx_edges) tx_clock_pipe |= 1;
 		if (load) {
 			if (!tx_edges) { tx_shift = sdr; tx_edges = 16; }
 			else { tx_buffer = sdr; tx_buffered = true; }

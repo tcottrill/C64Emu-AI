@@ -44,6 +44,10 @@ public:
     bool dirty() const { return track_dirty || image_dirty; }
 private:
     void rebuild_current_track(bool preserve_phase = true);
+    void rebuild_track_clocks();             // track_prefix / track_clocks from the per-byte speed zones
+    void store_g64_speed(int idx);           // write a track's speed zones into g64_image
+    bool speed_dirty = false;                // zones changed since track_prefix was built
+    bool speed_unsaved = false;              // zones changed since they were stored in g64_image
     bool decode_track_to_image(int track);   // GCR track -> sectors (inverse of build)
     bool load_g64(const std::vector<uint8_t>& data);   // parse a .g64 raw-GCR image
     int  cur_cpb() const;                    // drive cycles per GCR byte for the current (half-)track

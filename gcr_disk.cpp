@@ -252,12 +252,8 @@ void GCRDisk::rebuild_current_track(bool preserve_phase) {
         cur_track_num = t;
         cur_track_gcr = build_track_gcr(t);
     }
-    track_prefix.assign(cur_track_gcr.size()+1,0);
-    for(size_t i=0;i<cur_track_gcr.size();++i) {
-        const int zone = g64 ? g64_spd[cur_ht-2][i] : (32-cycles_per_byte(cur_track_num))/2;
-        track_prefix[i+1] = track_prefix[i] + 8*(64-4*zone);
-    }
-    track_clocks = cur_track_gcr.empty() ? 3200000 : track_prefix.back();
+    rebuild_track_clocks();
+    speed_dirty = speed_unsaved = false;
     rotation_clock = preserve_phase ? (uint32_t)(uint64_t(old_clock)*track_clocks/old_length) : 0;
     head_pos = 0;head_bit = media_phase = 0;
     if(!cur_track_gcr.empty()) {
@@ -271,6 +267,17 @@ void GCRDisk::rebuild_current_track(bool preserve_phase) {
     reset_reader();
 }
 
+// Cumulative 16 MHz clocks at each byte boundary of the track under the head,
+// from the speed zone each byte was recorded at.
+void GCRDisk::rebuild_track_clocks() {
+    track_prefix.assign(cur_track_gcr.size()+1,0);
+    for(size_t i=0;i<cur_track_gcr.size();++i) {
+        const int zone = g64 ? g64_spd[cur_ht-2][i] : (32-cycles_per_byte(cur_track_num))/2;
+        track_prefix[i+1] = track_prefix[i] + 8*(64-4*zone);
+    }
+    track_clocks = cur_track_gcr.empty() ? 3200000 : track_prefix.back();
+}
+
 // --- Write-back ---------------------------------------------------------------
 void GCRDisk::write_byte_at_head(uint8_t b) {
     if (cur_track_gcr.empty()) return;
@@ -278,6 +285,43 @@ void GCRDisk::write_byte_at_head(uint8_t b) {
     size_t pos = (head_pos == 0) ? cur_track_gcr.size() - 1 : head_pos - 1;
     cur_track_gcr[pos] = b;
     track_dirty = true;
+    // A byte is recorded at the density the drive writes with, whatever was on
+    // the track before: it has to read back at that density. A G64 keeps a speed
+    // zone per byte; a D64 has one fixed zone per track and cannot store this.
+    if (g64 && density >= 0) {
+        const int idx = cur_ht - 2;
+        if (idx >= 0 && idx < (int)g64_spd.size() && pos < g64_spd[idx].size() &&
+            g64_spd[idx][pos] != (uint8_t)density) {
+            g64_spd[idx][pos] = (uint8_t)density;
+            speed_dirty = speed_unsaved = true;
+        }
+    }
+}
+
+// Store the speed zones of G64 entry idx in the image: one zone number in the
+// speed table when the whole track uses it, else a 2-bits-per-byte block.
+void GCRDisk::store_g64_speed(int idx) {
+    const std::vector<uint8_t>& zones = g64_spd[idx];
+    const size_t table = 12 + 4 * (size_t)g64_image[9] + 4 * (size_t)idx;
+    auto put32 = [&](size_t at, uint32_t v) { for (int i = 0; i < 4; ++i) g64_image[at + i] = (uint8_t)(v >> (8 * i)); };
+    auto get32 = [&](size_t at) { return (uint32_t)g64_image[at] | ((uint32_t)g64_image[at+1] << 8) |
+                                         ((uint32_t)g64_image[at+2] << 16) | ((uint32_t)g64_image[at+3] << 24); };
+    if (zones.empty()) return;
+    bool uniform = true;
+    for (uint8_t z : zones) uniform = uniform && z == zones[0];
+    if (uniform) { put32(table, zones[0]); return; }
+    // Mixed zones need a block of ceil(max track size / 4) bytes. Use the
+    // track's own block when it has one, otherwise append one to the image.
+    const size_t block_bytes = ((size_t)g64_image[10] + ((size_t)g64_image[11] << 8) + 3) / 4;
+    size_t block = get32(table);
+    if (block < 4 || block + block_bytes > g64_image.size()) {
+        block = g64_image.size();
+        g64_image.resize(block + block_bytes, 0);
+        put32(table, (uint32_t)block);
+    }
+    std::fill(g64_image.begin() + block, g64_image.begin() + block + block_bytes, (uint8_t)0);
+    for (size_t b = 0; b < zones.size() && b / 4 < block_bytes; ++b)
+        g64_image[block + b / 4] |= (uint8_t)((zones[b] & 3) << (6 - 2 * (b % 4)));
 }
 
 void GCRDisk::flush_track() {
@@ -295,6 +339,7 @@ void GCRDisk::flush_track() {
                 if (len && off < end && off + len > begin)
                     std::memcpy(g64_track[other].data(), g64_image.data() + off, len);
             }
+            if (speed_unsaved) { store_g64_speed(idx); speed_unsaved = false; }
             image_dirty = true;
         }
         track_dirty = false;
@@ -480,7 +525,22 @@ bool GCRDisk::tick_surface(bool writing) {
         }
         return ready;
     }
-    if (was_writing) { was_writing = false; reset_reader(); }
+    if (was_writing) {
+        was_writing = false;
+        if (speed_dirty && !cur_track_gcr.empty()) {
+            // Bytes were recorded at a new density: their cells changed length.
+            // Rebuild the track clock map and keep the head where it is.
+            const int old_period = (track_prefix[head_pos+1]-track_prefix[head_pos])/8;
+            const int covered = head_bit*old_period + media_phase;
+            rebuild_track_clocks();
+            const int period = (track_prefix[head_pos+1]-track_prefix[head_pos])/8;
+            const int within = (int)((int64_t)covered * period / old_period);
+            head_bit = within/period; media_phase = within%period;
+            rotation_clock = track_prefix[head_pos] + within;
+        }
+        speed_dirty = false;
+        reset_reader();
+    }
     bool ready = false;
     // One recorded one represents a flux reversal at the cell midpoint.
     // A reversal recenters the read clock; the next sample is half a selected

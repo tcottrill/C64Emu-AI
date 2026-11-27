@@ -31,7 +31,7 @@
 using namespace frontend;
 namespace {
 enum { Cart=wxID_HIGHEST+1,Eject,Prg,Disk,Reset,Pause,Shot,Pal,Ntsc,Lle,Hle,
-       Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp,RomDir };
+       Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp,RomDir,PauseInactive,CaptureClick };
 Options options;
 std::string smoke_output;
 // --smoke-test (house switch, used by CTest and the package builds): open the real
@@ -163,6 +163,8 @@ class MainFrame final:public wxFrame {
     uint64_t shown_error_=0;
     uint64_t shown_notice_=0;
     bool captured_=false;
+    bool pause_inactive_=true;       // Settings > Pause When Inactive
+    bool capture_on_click_=false;    // Settings > Capture Mouse on Click
     bool parity_ok_=true;
     int restore_size_ticks_=0;
     std::atomic<bool> present_pending_{false};
@@ -197,6 +199,12 @@ public:
         auto keys=new wxMenu; keys->AppendRadioItem(Arrows,"&Arrows + RCtrl"); keys->AppendRadioItem(Wasd,"&WASD + Space");
         keys->AppendRadioItem(Numpad,"&Numpad"); keys->AppendRadioItem(Custom,"&Custom..."); settings->AppendSubMenu(keys,"Joystick &Keys");
         settings->Append(Fullscreen,"Toggle &Fullscreen\tAlt+Enter"); settings->Append(Warp,"Toggle &Warp\tF11");
+        // Window behaviour, kept with the theme in wxConfig (they are not emulator settings).
+        pause_inactive_=wxConfigBase::Get()->ReadBool("pause_when_inactive",true);
+        capture_on_click_=wxConfigBase::Get()->ReadBool("capture_mouse_on_click",false);
+        settings->AppendSeparator();
+        settings->AppendCheckItem(PauseInactive,"Pause When &Inactive")->Check(pause_inactive_);
+        settings->AppendCheckItem(CaptureClick,"&Capture Mouse on Click (F10 releases)")->Check(capture_on_click_);
 #ifdef __WXMSW__
         monitor_menu_=new wxMenu;
         settings->AppendSubMenu(monitor_menu_,"Startup &Monitor");
@@ -247,16 +255,20 @@ public:
         canvas_->Bind(wxEVT_PAINT,[this](wxPaintEvent&){paint();});
         canvas_->Bind(wxEVT_SIZE,[this](wxSizeEvent& e){update_mouse_clip();canvas_->Refresh(false);e.Skip();});
         for(auto event:{wxEVT_LEFT_DOWN,wxEVT_RIGHT_DOWN,wxEVT_MIDDLE_DOWN,wxEVT_AUX1_DOWN,wxEVT_AUX2_DOWN})
-            canvas_->Bind(event,[this](wxMouseEvent&){capture_mouse();});
+            canvas_->Bind(event,[this](wxMouseEvent&) {
+                // Capturing hides and confines the pointer (F10 releases it). It is an
+                // option, off by default: a click otherwise just gives the C64 the keyboard.
+                if(capture_on_click_||!smoke_output.empty())capture_mouse();else canvas_->SetFocus();
+            });
         canvas_->Bind(wxEVT_MOUSE_CAPTURE_LOST,[this](wxMouseCaptureLostEvent&){release();});
         Bind(wxEVT_MOVE,[this](wxMoveEvent& e){update_mouse_clip();e.Skip();});
         canvas_->Bind(wxEVT_KEY_DOWN,[this](wxKeyEvent& e){key(e,true);});
         canvas_->Bind(wxEVT_KEY_UP,[this](wxKeyEvent& e){key(e,false);});
         canvas_->Bind(wxEVT_KILL_FOCUS,[this](wxFocusEvent& e){e.Skip();if(!IsBeingDeleted())release();});
-        Bind(wxEVT_ACTIVATE,[this](wxActivateEvent& e){e.Skip();if(IsBeingDeleted())return;release(); if(smoke_output.empty())worker_.post({Action::Active,e.GetActive()&&!modal_&&!IsIconized()});e.Skip();});
-        Bind(wxEVT_ICONIZE,[this](wxIconizeEvent& e){e.Skip();if(IsBeingDeleted())return;release();worker_.post({Action::Active,!e.IsIconized()&&IsActive()&&!modal_});e.Skip();});
-        Bind(wxEVT_MENU_OPEN,[this](wxMenuEvent& e){e.Skip();if(IsBeingDeleted())return;release();worker_.post({Action::Active,0});e.Skip();});
-        Bind(wxEVT_MENU_CLOSE,[this](wxMenuEvent& e){e.Skip();if(IsBeingDeleted())return;if(!modal_)worker_.post({Action::Active,IsActive()});e.Skip();});
+        Bind(wxEVT_ACTIVATE,[this](wxActivateEvent& e){e.Skip();if(IsBeingDeleted())return;release(); if(smoke_output.empty())worker_.post({Action::Active,should_run(e.GetActive(),IsIconized())});});
+        Bind(wxEVT_ICONIZE,[this](wxIconizeEvent& e){e.Skip();if(IsBeingDeleted())return;release();worker_.post({Action::Active,should_run(IsActive(),e.IsIconized())});});
+        Bind(wxEVT_MENU_OPEN,[this](wxMenuEvent& e){e.Skip();if(IsBeingDeleted())return;release();worker_.post({Action::Active,0});});
+        Bind(wxEVT_MENU_CLOSE,[this](wxMenuEvent& e){e.Skip();if(IsBeingDeleted())return;if(!modal_)worker_.post({Action::Active,should_run(IsActive(),IsIconized())});});
         Bind(wxEVT_MENU,&MainFrame::menu,this);
         Bind(wxEVT_CLOSE_WINDOW,[this](wxCloseEvent& e){
             if(state_.done) {worker_.join();Destroy();return;}
@@ -418,7 +430,13 @@ public:
         }
     }
     void begin_modal(){++modal_;release();worker_.post({Action::Active,0});}
-    void end_modal(){if(--modal_>0)return;worker_.post({Action::Active,IsActive()});canvas_->SetFocus();}
+    void end_modal(){if(--modal_>0)return;worker_.post({Action::Active,should_run(IsActive(),IsIconized())});canvas_->SetFocus();}
+    // Whether the emulation runs: never under a dialog; otherwise only in the
+    // active, visible window, unless "Pause When Inactive" is switched off.
+    bool should_run(bool active,bool iconized) const {
+        if(modal_)return false;
+        return !pause_inactive_||(active&&!iconized);
+    }
     void show_about(){begin_modal();showAbout(this);end_modal();}
     // Saves what a window draws as a PNG (smoke tests), as FreeSnip's saveWindow.
     static void save_window(wxTopLevelWindow* window,const wxString& path) {
@@ -485,6 +503,13 @@ public:
         }
 #endif
         if(id==Custom){custom_keys();return;}
+        if(id==PauseInactive||id==CaptureClick) {
+            if(id==PauseInactive)pause_inactive_=e.IsChecked();else capture_on_click_=e.IsChecked();
+            wxConfigBase::Get()->Write(id==PauseInactive?"pause_when_inactive":"capture_mouse_on_click",e.IsChecked());
+            wxConfigBase::Get()->Flush();
+            if(!capture_on_click_&&captured_)release();
+            return;
+        }
         if(id==RomDir) {
             begin_modal();
             wxDirDialog dialog(this,"Select the folder containing the C64 ROM files",wxString::FromUTF8(state_.roms),wxDD_DEFAULT_STYLE|wxDD_DIR_MUST_EXIST);
@@ -522,7 +547,7 @@ public:
         if(scale_!=state_.scale||sized_pal_!=state_.pal){scale_=state_.scale;sized_pal_=state_.pal; if(!IsFullScreen())size_window(scale_,sized_pal_);}
         auto bar=GetMenuBar();bar->Check(state_.pal?Pal:Ntsc,true);bar->Check(state_.lle?Lle:Hle,true);bar->Enable(Lle,state_.lle_available);
         bar->Check(Scale1+state_.scale-1,true);bar->Check(state_.port==1?Port1:Port2,true);bar->Check(Arrows+state_.scheme,true);
-        SetStatusText(wxString::Format("%s | %s | %s | %llu frames",state_.pal?"PAL":"NTSC",state_.lle?"1541":"HLE",state_.paused?"Paused":state_.warp?"Warp":"Running",static_cast<unsigned long long>(state_.frames)));
+        SetStatusText(wxString::Format("%s | %s | %s | %llu frames",state_.pal?"PAL":"NTSC",state_.lle?"1541":"HLE",state_.paused?(manual_pause_?"Paused":"Paused (inactive)"):state_.warp?"Warp":"Running",static_cast<unsigned long long>(state_.frames)));
         canvas_->Refresh(false);
         // One dialog at a time: a nested tick must not open another message
         // box, or re-enter the smoke sequence, while a dialog is up.
