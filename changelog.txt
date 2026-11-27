@@ -1,6 +1,9 @@
 ## C64Emu - Windows/Linux frontend, bit-level 1541 and review fixes (2026-11-26)
 
 ### Frontend and platform
+- Game controllers: a new small pad layer (host/input/padin.h; XInput on Windows, evdev on Linux) replaces the
+  old joystick code. The D-pad or the left stick steers, any face button or a trigger fires; the first pad
+  drives the selected joystick port, the second pad the other one
 - Settings > Keyboard: a reconfigurable keyboard. Choose the Symbolic layout (the character on your key)
   or the Positional one (same place as on a C64), and give any key its own C64 key, SHIFT+key, RESTORE or
   nothing, on a picture of a PC keyboard; saved as [Keyboard] Mode and Bindings in the ini

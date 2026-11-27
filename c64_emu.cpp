@@ -379,7 +379,7 @@ void UpdateJoystick() {
 	g_c64->bus.joystick1.reset();
 	g_c64->bus.joystick2.reset();
 
-	g_c64->update_joystick(); // XInput
+	g_c64->update_joystick(g_joystick_port); // game controllers: first pad on the keyboard-joystick port
 
 	// Get current key configuration
 	const JoystickKeyConfig& cfg = GetActiveJoyConfig();

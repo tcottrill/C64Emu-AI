@@ -162,7 +162,10 @@ High-Level Emulation approach using KERNAL trap interception:
   - WASD
   - Numpad
   - Custom key mapping
-- Hardware joystick/gamepad support
+- Game controllers: the D-pad or the left stick steers, any face button (A, B, X or Y) or a trigger pulled
+  halfway fires. The first connected pad drives the joystick port selected in the Joystick menu (the one
+  the keyboard joystick uses), the second pad the other port; pad and keyboard work together on a port.
+  Xbox-compatible pads on Windows (XInput); gamepads on Linux (evdev)
 
 ### Display Options
 - Configurable window scaling (1x, 2x, 3x, 4x)

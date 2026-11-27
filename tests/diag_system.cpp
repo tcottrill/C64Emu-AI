@@ -5,7 +5,7 @@
 //
 // Build: cl /std:c++17 /EHsc /I. tests\diag_system.cpp commodore64.cpp VICII.cpp
 //        sid_6581.cpp cia_6526.cpp commodore1541.cpp c1541_lle.cpp via6522.cpp
-//        cpu_6502.cpp sys_log.cpp iniFile.cpp joystick.cpp ...
+//        cpu_6502.cpp sys_log.cpp iniFile.cpp host/input/padin_xinput.cpp host/input/pad_to_joystick.cpp ...
 #include "commodore64.h"
 #include <cstdio>
 #include <cstdint>

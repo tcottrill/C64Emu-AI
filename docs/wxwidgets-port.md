@@ -76,6 +76,10 @@ Verified on 2026-11-09: Windows Release/MSVC and Linux Release/GCC builds; 9/9 c
 
 Hardware gamepad/disconnect/rumble, audible output, native Linux GPU/Wayland behavior and packaging require separate physical-system verification. Xvfb/WSL checks do not establish those properties. No package, commit or publication is produced by this port.
 
+## Game controllers
+
+Controllers go through their own small layer, `host/input/padin.h` (namespace `padin`): up to four pads, each read as one state (buttons in XInput's bit values, sticks -32768..32767 with up positive, triggers 0..255), plus `rumble`, `device_change`, `name` and `shutdown`. `padin_xinput.cpp` reads XInput on Windows; `linux/padin_evdev.cpp` sits on the copied evdev files on Linux (`evdev_pad_raw` in `evdev_joystick.cpp` gives it the raw state). The design is the author's UltraHLE pad layer, with its review faults fixed (see `host/REUSE.md`). `host/input/pad_to_joystick.cpp` turns a pad state into C64 joystick bits (D-pad or left stick steers, A/B/X/Y or a trigger past half fires) and has its own test; `padin_scale.h` is the evdev-to-padin stick scaling, tested too. `C64System::update_joystick(first_port)` gives the first connected pad (lowest slot) the port selected for the keyboard joystick and the second pad the other port; `UpdateJoystick()` in `c64_emu.cpp` resets both ports, applies the pads, then the keyboard keys, so both combine. `frontend/app.cpp` calls `padin::device_change()` on `WM_DEVICECHANGE`; the Linux evdev layer rescans by itself. The old Allegro-style `joystick.cpp` is gone. Real pad input has been tested on neither platform: the mapping and the scaling are unit-tested, the hardware paths only compile and run with no pad connected.
+
 ## Windows monitor selection
 
 All Windows GUI builds include the supplied `host/window/monitor_select.cpp` module in every configuration. The project `AGENTS.md` makes this a requirement for future Windows GUI targets too. The supplied implementation is copied unchanged; it has no runtime dependency on its source checkout.

@@ -47,7 +47,8 @@ call :build_run test_cia_serial "tests\test_cia_serial.cpp cia_6526.cpp"
 call :build_run test_disk_surface "tests\test_disk_surface.cpp gcr_disk.cpp"
 call :build_run test_disk_bits "tests\test_disk_bits.cpp gcr_disk.cpp"
 call :build_run test_host_settings "tests\test_host_settings.cpp iniFile.cpp"
-call :build_run test_compatibility "tests\test_compatibility.cpp commodore64.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cia_6526.cpp VICII.cpp sid_6581.cpp cpu_6502.cpp joystick.cpp sys_log.cpp %RESID% xinput.lib winmm.lib"
+call :build_run test_pad_to_joystick "tests\test_pad_to_joystick.cpp host\input\pad_to_joystick.cpp"
+call :build_run test_compatibility "tests\test_compatibility.cpp commodore64.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cia_6526.cpp VICII.cpp sid_6581.cpp cpu_6502.cpp host\input\padin_xinput.cpp host\input\pad_to_joystick.cpp sys_log.cpp %RESID% xinput.lib"
 
 REM --- VIC-II CPU-visible timing (BA, bad lines, sprite DMA, raster IRQ) vs VICE tables
 call :build_run test_vicii "tests\test_vicii.cpp VICII.cpp"
@@ -70,7 +71,7 @@ call :build_run diag_iec "tests\diag_iec.cpp c1541_lle.cpp gcr_disk.cpp via6522.
 REM --- Full-system end-to-end: real C64 KERNAL talks to real 1541 DOS over IEC.
 REM Runs OPEN15,8,15 + read status; expects "73,CBM DOS V2.6 1541,00,00".
 REM Needs the DOS ROM (auto-detected above) and links the whole emulator.
-if defined DOS1541_ROM call :build_run diag_system "tests\diag_system.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp joystick.cpp"
+if defined DOS1541_ROM call :build_run diag_system "tests\diag_system.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp host\input\padin_xinput.cpp host\input\pad_to_joystick.cpp"
 
 REM --- GCR 4-to-5 codec round-trip + zero-run invariant ------------------------
 REM Auto-point the codec test at the real test disk if present so it also runs
@@ -82,16 +83,16 @@ REM --- D64 error-info bytes: FDC error codes stamped into the rebuilt GCR -----
 call :build_run test_d64err "tests\test_d64err.cpp gcr_disk.cpp sys_log.cpp"
 
 REM --- Full-system disk read: mount a .d64 and LOAD"$",8; expects a real directory.
-if defined DOS1541_ROM if defined D64_PATH call :build_run diag_dir "tests\diag_dir.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp joystick.cpp"
+if defined DOS1541_ROM if defined D64_PATH call :build_run diag_dir "tests\diag_dir.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp host\input\padin_xinput.cpp host\input\pad_to_joystick.cpp"
 
 REM --- Cartridge banking (ROML/ROMH respect LORAM/HIRAM; Ultimax writes) --------
-call :build_run test_cart "tests\test_cart.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp joystick.cpp"
+call :build_run test_cart "tests\test_cart.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp host\input\padin_xinput.cpp host\input\pad_to_joystick.cpp"
 
 REM --- Disk swap: after changing disks the head must serve the NEW disk's GCR ----
-if defined DOS1541_ROM if exist "%~dp0..\x64\Release\games\Decathlon (1983)(Activision).d64" call :build_run diag_swap "tests\diag_swap.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp joystick.cpp"
+if defined DOS1541_ROM if exist "%~dp0..\x64\Release\games\Decathlon (1983)(Activision).d64" call :build_run diag_swap "tests\diag_swap.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp host\input\padin_xinput.cpp host\input\pad_to_joystick.cpp"
 
 REM --- SAVE round-trip: write a file to a COPY of a .d64 and verify it persists ---
-if defined DOS1541_ROM if defined D64_PATH call :build_run diag_save "tests\diag_save.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp joystick.cpp"
+if defined DOS1541_ROM if defined D64_PATH call :build_run diag_save "tests\diag_save.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp host\input\padin_xinput.cpp host\input\pad_to_joystick.cpp"
 
 popd
 

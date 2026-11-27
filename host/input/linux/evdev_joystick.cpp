@@ -87,6 +87,7 @@ struct PadSlot {
 		int  raw = 0, min = 0, max = 0, flat = 0;
 	};
 	Axis lx, ly, rx, ry, hatX, hatY;
+	Axis tl, tr;                     // C64Emu: trigger ranges (ABS_Z, ABS_RZ)
 
 	int comboHoldFrames[JOY_MAX_COMBOS] = {0};
 };
@@ -150,6 +151,13 @@ int ScaleAxis(const PadSlot::Axis& a)
 	if (halfRange <= 0) return 0;
 
 	return ClampInt((offset * 127) / halfRange, -128, 127);
+}
+
+// C64Emu: a trigger from its own range to 0..255 (raw when the range is unknown)
+int ScaleTrigger(const PadSlot::Axis& a, int raw)
+{
+	if (!a.present || a.max <= a.min) return ClampInt(raw, 0, 255);
+	return ClampInt((raw - a.min) * 255 / (a.max - a.min), 0, 255);
 }
 
 void SetAxis(JOYSTICK_AXIS_INFO& axis, int pos)
@@ -313,6 +321,8 @@ void AttachPad(int devIndex, const EvdevDevice& dev)
 	ReadAxisRange(dev, ABS_RY,    p.ry);
 	ReadAxisRange(dev, ABS_HAT0X, p.hatX);
 	ReadAxisRange(dev, ABS_HAT0Y, p.hatY);
+	ReadAxisRange(dev, ABS_Z,     p.tl);
+	ReadAxisRange(dev, ABS_RZ,    p.tr);
 
 	LOG_INFO("evdev: gamepad %d connected: %s [%04x:%04x] (X %d..%d flat %d, "
 	         "RX %d..%d flat %d, rumble %s%s)",
@@ -419,8 +429,8 @@ void HandlePadEvent(PadSlot& p, const input_event& ev)
 	// Triggers are analogue axes on evdev, not buttons. Their own ranges are
 	// normalised to 0..255 so TRIGGER_THRESHOLD means the same thing it does
 	// on the XInput side.
-	case ABS_Z:     p.trigL = ev.value; break;
-	case ABS_RZ:    p.trigR = ev.value; break;
+	case ABS_Z:     p.trigL = ScaleTrigger(p.tl, ev.value); break;
+	case ABS_RZ:    p.trigR = ScaleTrigger(p.tr, ev.value); break;
 	// A hat reports -1/0/+1 and is the D-pad on most pads. Pads that expose
 	// the D-pad as BTN_DPAD_* instead are handled in EvdevButtonToAae; a pad
 	// doing both simply sets the same bits twice.
@@ -666,3 +676,23 @@ int joystick_find_by_id(const char* id)
 }
 
 bool joystick_any_connected() { return num_joysticks > 0; }
+
+//------------------------------------------------------------------------------
+// C64Emu (from UltraHLE): one pad's state without the D-pad override that PublishPad
+// applies to stick[0]. Sticks -128..127 (up negative), triggers 0..255, buttons
+// AAE_JOYBTN_*. Returns false when the slot has no pad attached.
+//------------------------------------------------------------------------------
+bool evdev_pad_raw(int slot, uint16_t* buttons, int* lx, int* ly, int* rx, int* ry,
+                   int* lt, int* rt)
+{
+	if (slot < 0 || slot >= s_numPads || !s_pads[slot].connected) return false;
+	const PadSlot& p = s_pads[slot];
+	*buttons = p.buttons;
+	*lx = ScaleAxis(p.lx);
+	*ly = ScaleAxis(p.ly);
+	*rx = ScaleAxis(p.rx);
+	*ry = ScaleAxis(p.ry);
+	*lt = p.trigL;
+	*rt = p.trigR;
+	return true;
+}

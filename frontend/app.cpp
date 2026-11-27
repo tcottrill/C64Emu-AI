@@ -25,6 +25,7 @@
 #include "iniFile.h"
 #ifdef __WXMSW__
 #include "host/window/monitor_select.h"
+#include "host/input/padin.h"
 #include <mmsystem.h>
 #endif
 #include <filesystem>
@@ -408,6 +409,7 @@ public:
             if(command==SC_KEYMENU&&lParam==0)return 0;
             if((command==SC_SCREENSAVE||command==SC_MONITORPOWER)&&!closing_&&!IsIconized())return 0;
         }
+        if(message==WM_DEVICECHANGE)padin::device_change();   // a pad may have been plugged in: look at once
         if((message==WM_SYSKEYDOWN||message==WM_KEYDOWN)&&wParam==VK_F10&&canvas_){release();return 0;}
         if(message==WM_DISPLAYCHANGE&&monitor_menu_)CallAfter([this]{
             if(closing_)return;

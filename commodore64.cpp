@@ -5,11 +5,8 @@
 // =============================================================================
 
 #include "commodore64.h"
-#ifdef _WIN32
-#include "joystick.h"
-#else
-#include "host/input/joystick.h"
-#endif
+#include "host/input/padin.h"
+#include "host/input/pad_to_joystick.h"
 #include "sys_log.h"
 #include <cstring>
 #include <fstream>
@@ -1755,43 +1752,40 @@ void C64System::set_joystick_button(int port, C64Joystick::Button btn, bool pres
 }
 
 bool C64System::init_joystick() {
-	LOG_INFO("Initializing joystick support...");
-	if (install_joystick() != 0) {
-		LOG_ERROR("Failed to initialize joystick");
-		return false;
+	LOG_INFO("Initializing game controller support...");
+	padin::device_change(); // look at every slot at once
+	int found = 0;
+	for (int slot = 0; slot < padin::slots; ++slot) {
+		padin::State state;
+		if (!padin::read(slot, &state)) continue;
+		++found;
+		LOG_INFO("Game controller in slot %d: %s", slot + 1, padin::name(slot));
 	}
-	LOG_INFO("Joystick support initialized successfully");
+	LOG_INFO("%d game controller(s) connected (others are picked up when plugged in)", found);
 	return true;
 }
 
 void C64System::shutdown_joystick() {
-	LOG_INFO("Shutting down joystick support...");
-	remove_joystick();
+	LOG_INFO("Shutting down game controller support...");
+	padin::shutdown();
 }
 
-void C64System::update_joystick() {
-	// Poll the joystick system
-	poll_joystick();
-
-	// Map the first connected controller to C64 joystick port 2, using the
-	// left analog stick for directions (d1=negative, d2=positive).
-	if (num_joysticks <= 0) return;
-	int pad = 0;
-#ifndef _WIN32
-	// The evdev backend keeps a pad in the slot it was first seen in, so after
-	// an unplug slot 0 can be empty while a later slot holds the live pad. An
-	// empty slot has no sticks. (XInput repacks its slots; slot 0 is right.)
-	while (pad < MAX_JOYSTICKS && joy[pad].num_sticks == 0) ++pad;
-	if (pad == MAX_JOYSTICKS) return;
-#endif
-	const JOYSTICK_INFO& j = joy[pad];
-	// Left stick Y-axis: d1=up, d2=down. X-axis: d1=left, d2=right.
-	bus.joystick2.set_button(C64Joystick::JOY_UP, j.stick[0].axis[1].d1);
-	bus.joystick2.set_button(C64Joystick::JOY_DOWN, j.stick[0].axis[1].d2);
-	bus.joystick2.set_button(C64Joystick::JOY_LEFT, j.stick[0].axis[0].d1);
-	bus.joystick2.set_button(C64Joystick::JOY_RIGHT, j.stick[0].axis[0].d2);
-	// A button for fire
-	bus.joystick2.set_button(C64Joystick::JOY_FIRE, j.button[0].b);
+void C64System::update_joystick(int first_port) {
+	const int ports[2] = { first_port == 1 ? 1 : 2, first_port == 1 ? 2 : 1 };
+	int used = 0;
+	// Every slot is read each frame (the backends count on it); the first two connected
+	// pads, lowest slot first, drive the two ports.
+	for (int slot = 0; slot < padin::slots; ++slot) {
+		padin::State state;
+		if (!padin::read(slot, &state) || used >= 2) continue;
+		const JoyBits joy = pad_to_joystick(state);
+		const int port = ports[used++];
+		set_joystick_button(port, C64Joystick::JOY_UP, joy.up);
+		set_joystick_button(port, C64Joystick::JOY_DOWN, joy.down);
+		set_joystick_button(port, C64Joystick::JOY_LEFT, joy.left);
+		set_joystick_button(port, C64Joystick::JOY_RIGHT, joy.right);
+		set_joystick_button(port, C64Joystick::JOY_FIRE, joy.fire);
+	}
 }
 
 bool C64System::load_prg(const std::string& path, bool autorun) {

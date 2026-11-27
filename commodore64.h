@@ -340,7 +340,11 @@ public:
 	void set_joystick_button(int port, C64Joystick::Button btn, bool pressed);
 	bool init_joystick();
 	void shutdown_joystick();
-	void update_joystick();
+	// Game controllers (host/input/padin.h): the first connected pad drives
+	// joystick port `first_port` (1 or 2), the second pad the other port. Presses only
+	// the pad's directions and fire; the caller resets the ports before and applies the
+	// keyboard joystick after.
+	void update_joystick(int first_port);
 	bool load_prg(const std::string& path, bool autorun = false);
 	bool load_cartridge(const std::string& path);
 	void eject_cartridge();
