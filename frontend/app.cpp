@@ -143,7 +143,8 @@ class MainFrame final:public wxFrame {
     wxPanel* canvas_=nullptr;
     wxTimer timer_{this};
     std::set<int> held_;
-    bool closing_=false, manual_pause_=false, modal_=false;
+    bool closing_=false, manual_pause_=false;
+    int modal_=0;                    // depth of open modal dialogs
     int scale_=0, smoke_stage_=0, smoke_ticks_=0;
     bool sized_pal_=false;
     uint64_t paused_frames_=0;
@@ -218,11 +219,11 @@ public:
         Bind(wxEVT_MOVE,[this](wxMoveEvent& e){update_mouse_clip();e.Skip();});
         canvas_->Bind(wxEVT_KEY_DOWN,[this](wxKeyEvent& e){key(e,true);});
         canvas_->Bind(wxEVT_KEY_UP,[this](wxKeyEvent& e){key(e,false);});
-        canvas_->Bind(wxEVT_KILL_FOCUS,[this](wxFocusEvent& e){release();e.Skip();});
-        Bind(wxEVT_ACTIVATE,[this](wxActivateEvent& e){release(); if(smoke_output.empty())worker_.post({Action::Active,e.GetActive()&&!modal_&&!IsIconized()});e.Skip();});
-        Bind(wxEVT_ICONIZE,[this](wxIconizeEvent& e){release();worker_.post({Action::Active,!e.IsIconized()&&IsActive()&&!modal_});e.Skip();});
-        Bind(wxEVT_MENU_OPEN,[this](wxMenuEvent& e){release();worker_.post({Action::Active,0});e.Skip();});
-        Bind(wxEVT_MENU_CLOSE,[this](wxMenuEvent& e){if(!modal_)worker_.post({Action::Active,IsActive()});e.Skip();});
+        canvas_->Bind(wxEVT_KILL_FOCUS,[this](wxFocusEvent& e){e.Skip();if(!IsBeingDeleted())release();});
+        Bind(wxEVT_ACTIVATE,[this](wxActivateEvent& e){e.Skip();if(IsBeingDeleted())return;release(); if(smoke_output.empty())worker_.post({Action::Active,e.GetActive()&&!modal_&&!IsIconized()});e.Skip();});
+        Bind(wxEVT_ICONIZE,[this](wxIconizeEvent& e){e.Skip();if(IsBeingDeleted())return;release();worker_.post({Action::Active,!e.IsIconized()&&IsActive()&&!modal_});e.Skip();});
+        Bind(wxEVT_MENU_OPEN,[this](wxMenuEvent& e){e.Skip();if(IsBeingDeleted())return;release();worker_.post({Action::Active,0});e.Skip();});
+        Bind(wxEVT_MENU_CLOSE,[this](wxMenuEvent& e){e.Skip();if(IsBeingDeleted())return;if(!modal_)worker_.post({Action::Active,IsActive()});e.Skip();});
         Bind(wxEVT_MENU,&MainFrame::menu,this);
         Bind(wxEVT_CLOSE_WINDOW,[this](wxCloseEvent& e){
             if(state_.done) {worker_.join();Destroy();return;}
@@ -277,7 +278,7 @@ public:
         SetWindowPos((HWND)GetHandle(),nullptr,r.left,r.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     }
     void refresh_monitors() {
-        for(const auto& item:monitor_items_)monitor_menu_->Destroy(item.first);
+        for(const auto& item:monitor_items_){monitor_menu_->Destroy(item.first);wxWindow::UnreserveControlId(item.first);}
         monitor_items_.clear();
         for(const auto& monitor:monsel::Enumerate()){
             int id=wxWindow::NewControlId();monitor_items_[id]=monitor;
@@ -311,6 +312,16 @@ public:
         if(k==122) {if(down&&!e.IsAutoRepeat())worker_.post({Action::Warp});return;}
         if(k==13&&e.AltDown()) {if(down&&!e.IsAutoRepeat())toggle_fullscreen();return;}
         if(!k||modal_||closing_)return;
+#ifdef __WXMSW__
+        // With both Shift keys held, Windows reports only one key-up, for the
+        // key released last. Release whichever Shift is physically up, or the
+        // other one stays held in the C64 matrix until focus is lost.
+        if(!down&&(k==160||k==161)) {
+            for(int shift:{160,161})
+                if(held_.count(shift)&&!(GetKeyState(shift)&0x8000)){held_.erase(shift);worker_.post({Action::Key,shift,0});}
+            return;
+        }
+#endif
         if(down) {if(!held_.insert(k).second)return;} else held_.erase(k);
         worker_.post({Action::Key,k,down?1:0});
     }
@@ -352,8 +363,8 @@ public:
             dc.StretchBlit((size.x-w)/2,(size.y-h)/2,w,h,&source,0,0,frame_bitmap_.GetWidth(),frame_bitmap_.GetHeight());
         }
     }
-    void begin_modal(){modal_=true;release();worker_.post({Action::Active,0});}
-    void end_modal(){modal_=false;worker_.post({Action::Active,IsActive()});canvas_->SetFocus();}
+    void begin_modal(){++modal_;release();worker_.post({Action::Active,0});}
+    void end_modal(){if(--modal_>0)return;worker_.post({Action::Active,IsActive()});canvas_->SetFocus();}
     void show_about(){begin_modal();wxAboutDialogInfo info;info.SetName("C64 Emulator");info.SetVersion("0.3");info.SetCopyright("Copyright (c) 2026");info.SetIcon(GetIcon());wxAboutBox(info,this);end_modal();}
     void custom_keys() {
         begin_modal(); wxDialog dialog(this,wxID_ANY,"Configure Joystick Keys");
@@ -407,6 +418,9 @@ public:
     }
     void tick(wxTimerEvent&) {
         state_=worker_.snapshot();
+        // The timer keeps firing inside a modal dialog's event loop. Shutdown
+        // waits for the dialog to close: destroying the frame under it is not safe.
+        if(state_.done&&modal_)return;
         if(state_.done){worker_.join();timer_.Stop();if(!state_.error.empty()&&!closing_)wxMessageBox(wxString::FromUTF8(state_.error),"Error",wxOK|wxICON_ERROR,this);Destroy();return;}
         if(closing_)return;
         if(!state_.ready)return;
@@ -416,6 +430,9 @@ public:
         bar->Check(Scale1+state_.scale-1,true);bar->Check(state_.port==1?Port1:Port2,true);bar->Check(Arrows+state_.scheme,true);
         SetStatusText(wxString::Format("%s | %s | %s | %llu frames",state_.pal?"PAL":"NTSC",state_.lle?"1541":"HLE",state_.paused?"Paused":state_.warp?"Warp":"Running",static_cast<unsigned long long>(state_.frames)));
         canvas_->Refresh(false);
+        // One dialog at a time: a nested tick must not open another message
+        // box, or re-enter the smoke sequence, while a dialog is up.
+        if(modal_)return;
         if(!smoke_output.empty()){smoke();return;}
         if(!state_.error.empty()&&shown_error_!=state_.error_revision){shown_error_=state_.error_revision;begin_modal();wxMessageBox(wxString::FromUTF8(state_.error),"C64 Emulator",wxOK|wxICON_ERROR,this);end_modal();}
         if(!state_.notice.empty()&&shown_notice_!=state_.notice_revision){shown_notice_=state_.notice_revision;begin_modal();wxMessageBox(wxString::FromUTF8(state_.notice),"C64 Emulator",wxOK|wxICON_INFORMATION,this);end_modal();}
@@ -464,6 +481,8 @@ class App final:public wxApp {
 public:
     bool OnInit() override {
         wxInitAllImageHandlers();SetAppName("C64Emu");
+        // Linux: settings go under ~/.local/share and ~/.config (XDG), not a dot folder in $HOME.
+        wxStandardPaths::Get().SetFileLayout(wxStandardPaths::FileLayout_XDG);
         wxString data=wxFileName(wxStandardPaths::Get().GetExecutablePath()).GetPath();
         options.roms=(data+"/roms/").ToUTF8().data();
         std::string explicit_data;
@@ -475,6 +494,7 @@ public:
 #endif
             else if(arg=="--smoke")smoke_output=next();else if(arg=="--silent")options.silent=true;else if(arg=="-cycle"||arg=="/cycle"||arg=="--cycle")options.cycle=true;
             else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [FILE]","C64Emu");return false;}
+            else if(arg.StartsWith("-")){wxMessageBox("Unknown option: "+arg+"\nRun with --help for the list of options.","C64 Emulator",wxOK|wxICON_ERROR);return false;}
             else options.startup=arg.ToUTF8().data();}
         if(!options.startup.empty())options.startup=std::filesystem::absolute(std::filesystem::u8path(options.startup)).u8string();
         options.roms=std::filesystem::absolute(std::filesystem::u8path(options.roms)).u8string()+"/";
@@ -482,7 +502,7 @@ public:
         if(!smoke_output.empty())smoke_output=std::filesystem::absolute(std::filesystem::u8path(smoke_output)).u8string();
         if(!explicit_data.empty())data=wxString::FromUTF8(explicit_data);
         else if(!wxFileExists(data+"/c64Emu.ini"))data=wxStandardPaths::Get().GetUserDataDir();
-        if(!wxFileName::Mkdir(data,wxS_DIR_DEFAULT,wxPATH_MKDIR_FULL)&&!wxDirExists(data))return false;
+        if(!wxFileName::Mkdir(data,wxS_DIR_DEFAULT,wxPATH_MKDIR_FULL)&&!wxDirExists(data)){wxMessageBox("Cannot create the data folder:\n"+data,"C64 Emulator",wxOK|wxICON_ERROR);return false;}
         wxFileName data_path(data,wxEmptyString);data_path.MakeAbsolute();data=data_path.GetPath();
         wxSetWorkingDirectory(data);
         if(options.config.empty())options.config=std::string((data+"/c64Emu.ini").ToUTF8());

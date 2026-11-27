@@ -44,8 +44,6 @@ For more information, please refer to < https://unlicense.org/>
 #include <algorithm>
 #include <filesystem>
 
-#define MAX_INI 255
-
 static std::string m_szFileName;
 
 struct IniEntry {
@@ -91,6 +89,17 @@ void LoadIniFile() {
                 // Strip an inline comment: ';' or '#' at the start of the value
                 // or after whitespace. Inside a value they are data (device
                 // IDs, folder names).
+                // A value written in double quotes is taken verbatim, so it
+                // can hold anything (SaveIniFile quotes values that need it).
+                const size_t close_quote = value.rfind('"');
+                if (!value.empty() && value[0] == '"' && close_quote > 0) {
+                    value = value.substr(1, close_quote - 1);
+                    if (key.find(' ') != std::string::npos)
+                        ini_data[section].push_back({ "", "", line, true });
+                    else
+                        ini_data[section].push_back({ key, value, line, false });
+                    continue;
+                }
                 size_t comment_pos = std::string::npos;
                 for (size_t i = 0; i < value.size(); ++i) {
                     if ((value[i] == ';' || value[i] == '#') &&
@@ -133,16 +142,17 @@ void SaveIniFile() {
         for (const auto& entry : sec.second) {
             if (entry.is_comment || entry.key.empty())
                 file << entry.original_line << "\n";  // ensure comment ends in newline
+            else if (entry.value.find_first_of(";#\"") != std::string::npos ||
+                     (!entry.value.empty() && (entry.value.front() == ' ' || entry.value.back() == ' ')))
+                file << entry.key << "=\"" << entry.value << "\"\n";  // quoted: read back verbatim
             else
                 file << entry.key << "=" << entry.value << "\n";  // newline after key=value
         }
-
-        file << ""; // add blank line after each section for readability
     }
 }
 
 void SetIniFile(const char* szFileName) {
-    m_szFileName = szFileName;
+    m_szFileName = szFileName ? szFileName : "";
     LoadIniFile();
 }
 

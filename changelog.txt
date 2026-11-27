@@ -1,3 +1,39 @@
+## C64Emu - Windows/Linux frontend, bit-level 1541 and review fixes (2026-11-26)
+
+### Frontend and platform
+- New shared wxWidgets frontend for Windows and Linux, built with CMake (docs/wxwidgets-port.md).
+  The original Win32 frontend and Visual Studio project remain; all four configurations build as C++17
+- Startup monitor placement by stable device ID (host/window/monitor_select) in both frontends
+- Per-Monitor V2 DPI manifest; 1 ms timer resolution and per-frame presentation on Windows
+- Keyboard: layout-independent mapping (Windows virtual keys, Linux physical key positions)
+- File > Set ROM Folder, saved as [Paths] RomDir; ini values may contain spaces
+- Audio follows the rate the backend grants (ALSA commonly 48000 Hz); XAudio2 on Windows, ALSA on Linux
+- Linux gamepads: touchpads are no longer mistaken for sticks; the first connected pad is used
+
+### 1541
+- Bit-level read path: 16 MHz reference clock, read-clock recentering on flux, ten-bit SYNC,
+  weak-bit noise on unformatted or wrong-density media, per-byte G64 speed zones
+- G64 images are written back; all image saves go through a temporary file and a rename
+- The high-level drive refuses G64 and other non-D64 files
+- Opening the write gate mid-byte no longer moves the disk; a seek keeps writes made on the old track
+- A failed write-back is logged instead of being dropped silently
+
+### CPU / VIC-II / CIA
+- 6510 write cycles are not stalled by BA (the CPU only honors RDY on reads)
+- VIC-II: sprite collision IRQs follow the VICE read/clear order; the VIC has its own PLA view
+  (Ultimax ROMH, character ROM hidden); reset releases the IRQ line; $D013/$D014 are read-only
+- CIA: serial shift register (SDR, CNT, SP) with the 6526 timing pipeline; CNT-clocked timers
+- CIA TOD: clocked from the mains frequency instead of the video frame rate, stopped after reset,
+  alarm compared on writes as well as ticks, writing hour 12 flips AM/PM, latch released after tenths
+- CIA1 keyboard ports: pin-level matrix resolution in both directions, timer outputs on PB6/PB7
+  and port B's strong high drive follow VICE
+- RESTORE pulses the /NMI line shared with CIA2 instead of forcing an NMI
+
+### Project
+- Licensed under the GNU GPL version 3 or later (the binary links reSID and GPL audio code)
+- Tests: worker, disk load, Klaus and 1541 boot tests registered with CTest; a test that cannot
+  run for lack of an input file reports as skipped, not passed
+
 ## C64Emu - VIC-II / CIA accuracy update (2026-09-23)
 
 ### VIC-II (audited against VICE 3.10 viciisc)

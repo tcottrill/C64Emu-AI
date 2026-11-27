@@ -109,7 +109,53 @@ static void test_pb6_toggle() {
     CHECK(r.cia.read(CIA_6526::PRB) & 0x40);
 }
 
+static void test_tod_reset_alarm_and_hour12() {
+    // After reset the clock is stopped until the tenths register is written.
+    {
+        Rig r;
+        for (int i = 0; i < 30; ++i) r.cia.tod_tick();
+        CHECK_EQ(r.cia.read(CIA_6526::TOD_10TH), 0);
+        r.cia.write(CIA_6526::TOD_10TH, 0);          // start
+        for (int i = 0; i < 6; ++i) r.cia.tod_tick();   // CRA bit 7 = 0: 60 Hz input
+        CHECK_EQ(r.cia.read(CIA_6526::TOD_10TH), 1);
+    }
+    // A restart begins a full tenth: counts from before the stop are dropped.
+    {
+        Rig r;
+        r.cia.write(CIA_6526::TOD_10TH, 0);
+        for (int i = 0; i < 4; ++i) r.cia.tod_tick();
+        r.cia.write(CIA_6526::TOD_HR, 1);            // stop
+        r.cia.write(CIA_6526::TOD_10TH, 0);          // restart
+        for (int i = 0; i < 5; ++i) r.cia.tod_tick();
+        CHECK_EQ(r.cia.read(CIA_6526::TOD_10TH), 0);
+        r.cia.tod_tick();
+        CHECK_EQ(r.cia.read(CIA_6526::TOD_10TH), 1);
+    }
+    // Writing hour 12 to the clock flips AM/PM; writing it to the alarm does not.
+    {
+        Rig r;
+        r.cia.write(CIA_6526::TOD_HR, 0x12);
+        CHECK_EQ(r.cia.read(CIA_6526::TOD_HR), 0x92);
+        r.cia.read(CIA_6526::TOD_10TH);              // release the read latch
+        r.cia.write(CIA_6526::TOD_HR, 0x92);
+        CHECK_EQ(r.cia.read(CIA_6526::TOD_HR), 0x12);
+        r.cia.read(CIA_6526::TOD_10TH);
+    }
+    // The alarm is compared when a register is written, not only on a tick:
+    // setting the alarm to the current time raises the TOD interrupt.
+    {
+        Rig r;
+        r.cia.write(CIA_6526::ICR, 0x84);
+        r.cia.write(CIA_6526::CRB, 0x80);            // TOD writes go to the alarm
+        r.cia.write(CIA_6526::TOD_HR, 1);            // reset time is 01:00:00.0
+        r.step(4);
+        CHECK(r.irq);
+        CHECK_EQ(r.cia.read(CIA_6526::ICR) & 0x04, 0x04);
+    }
+}
+
 static void run_all() {
+    test_tod_reset_alarm_and_hour12();
     // Hours captures all four digits until AFTER the tenths read.
     for (int pal = 0; pal < 2; ++pal) {
         Rig r;

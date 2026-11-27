@@ -54,7 +54,7 @@ This is a learning project for me in LLM training and script development, as wel
 - Border and display window rendering
 - Raster interrupts
 - Bad line handling with proper CPU stunning
-- Light pen support
+- Light pen: not emulated
 - PAL and NTSC timing modes with authentic Pepto palette
 
 ### SID 6581 Sound Chip (reSID-Accurate)
@@ -158,7 +158,7 @@ High-Level Emulation approach using KERNAL trap interception:
 - Proper aspect ratio
 
 ### Audio
-- XAudio2-based audio output
+- Audio output through XAudio2 (Windows) or ALSA (Linux)
 - Configurable sample rate
 - Frame-synchronized audio buffer management
 
@@ -198,7 +198,7 @@ These are the standard Commodore 64 ROM files. They must be obtained legally fro
    - `cia_6526.cpp` / `cia_6526.h` (timer/IO chips)
    - `commodore1541.cpp` / `commodore1541.h` (disk drive)
    - `mixer.cpp` / `mixer.h` (audio mixing)
-   - `c64_app.cpp` / `c64_app.h` (application framework)
+   - `c64_emu.cpp` / `c64_emu.h` (application layer shared by both frontends)
    - `iniFile.cpp` / `iniFile.h` (settings persistence)
 3. Link against: `xaudio2.lib`, `winmm.lib`
 4. Build the project

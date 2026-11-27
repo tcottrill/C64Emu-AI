@@ -1,4 +1,5 @@
 #include "c1541_lle.h"
+#include "sys_log.h"
 #include <fstream>
 #include <cstring>
 #ifdef _WIN32
@@ -35,6 +36,16 @@ C1541::C1541() {
 }
 
 C1541::~C1541() { if (drive_fiber) DeleteFiber(drive_fiber); delete cpu; }
+
+bool C1541::commit_disk() {
+    disk.flush_track();
+    if (!disk.dirty()) return true;                 // nothing to write
+    if (disk.flush_to_file()) return true;
+    // Still dirty: the next commit tries again. Say so, a silent failure here
+    // is a lost SAVE.
+    LOG_ERROR("1541: could not write the disk image back to its file (read-only or locked?)");
+    return false;
+}
 
 bool C1541::load_rom(const std::string& path) {
     std::ifstream f(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
@@ -205,7 +216,7 @@ void C1541::tick() {
         cpu->P |= 0x40;                             // 0x40 = V (overflow) flag
 
     // Motor on->off edge: a disk operation finished -> commit any writes to the host.
-    if (last_motor_state && !motor) { disk.flush_track(); disk.flush_to_file(); }
+    if (last_motor_state && !motor) commit_disk();
     last_motor_state = motor;
 
     // Deliver the VIAs' (level-sensitive) IRQ line to the drive CPU, mirroring

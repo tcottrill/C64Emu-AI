@@ -11,6 +11,12 @@ class C1541 {
 public:
     C1541();
     ~C1541();
+    // Owns the drive CPU and its fiber.
+    C1541(const C1541&) = delete;
+    C1541& operator=(const C1541&) = delete;
+    // Write pending changes back to the image file. Returns false, and logs,
+    // when the file could not be written (read-only or locked image).
+    bool commit_disk();
 
     bool load_rom(const std::string& path);   // 16KB dos1541 image
     bool rom_loaded() const { return have_rom; }
@@ -31,13 +37,13 @@ public:
     // Disk mounting (routes a D64 into this drive's GCR head model). Mounting
     // signals a disk change to the DOS by sequencing the write-protect line.
     bool mount_d64(const std::string& p) {
-        disk.flush_track(); disk.flush_to_file();   // commit pending writes to the OLD disk
+        commit_disk();                               // pending writes go to the OLD disk
         bool ok = disk.mount_d64(p);
         if (ok) disk_swap_cycles = DISK_SWAP_TOTAL;
         return ok;
     }
     void unmount_disk() {
-        disk.flush_track(); disk.flush_to_file();
+        commit_disk();
         disk.unmount();
         disk_swap_cycles = DISK_SWAP_TOTAL;
     }

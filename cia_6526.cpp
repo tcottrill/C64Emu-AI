@@ -80,9 +80,12 @@ void CIA_6526::reset() {
 
 	tod_10th = tod_sec = tod_min = 0;
 	tod_hr = 1;
-	tod_running = true;
+	// The clock is stopped after reset until the tenths register is written,
+	// and the alarm is cleared (VICE ciacore reset: todstopped, todalarm).
+	tod_running = false;
 	tod_latched = false;
 	tod_divider = 0;
+	alarm_10th = alarm_sec = alarm_min = alarm_hr = 0;
 
 	sdr = 0;
 	tx_shift = tx_buffer = rx_shift = 0;
@@ -90,9 +93,11 @@ void CIA_6526::reset() {
 	tx_buffered = false;
 	tx_load_pipe = tx_clock_pipe = serial_irq_pipe = 0;
 	rx_sample_delay = 0;
+	// Release the pins first: a rising CNT must not leave a count pending
+	// across the reset.
+	serial_pins(true, true);
 	cnt_rise_pending = ta_underflow_previous = serial_force_finish = false;
 	cnt_history = 0x0f;
-	serial_pins(true, true);
 	set_int(false);
 }
 
@@ -320,8 +325,12 @@ void CIA_6526::write(uint8_t reg, uint8_t data) {
 		}
 		else {
 			tod_10th = data & 0x0F;
-			tod_running = true;  // Writing 10ths starts TOD
+			// Writing 10ths starts TOD. A restart begins a full tenth: the
+			// input divider does not keep counts from before the stop.
+			if (!tod_running) tod_divider = 0;
+			tod_running = true;
 		}
+		check_tod_alarm();
 		break;
 
 	case TOD_SEC:
@@ -331,6 +340,7 @@ void CIA_6526::write(uint8_t reg, uint8_t data) {
 		else {
 			tod_sec = data & 0x7F;
 		}
+		check_tod_alarm();
 		break;
 
 	case TOD_MIN:
@@ -340,6 +350,7 @@ void CIA_6526::write(uint8_t reg, uint8_t data) {
 		else {
 			tod_min = data & 0x7F;
 		}
+		check_tod_alarm();
 		break;
 
 	case TOD_HR:
@@ -347,9 +358,14 @@ void CIA_6526::write(uint8_t reg, uint8_t data) {
 			alarm_hr = data & 0x9F;
 		}
 		else {
-			tod_hr = data & 0x9F;
+			// Writing hour 12 to the clock (not the alarm) flips AM/PM: the
+			// chip stores the opposite flag (VICE ciacore_store TOD_HR).
+			uint8_t hr = data & 0x9F;
+			if ((hr & 0x1F) == 0x12) hr ^= 0x80;
+			tod_hr = hr;
 			tod_running = false;  // Writing hours stops TOD
 		}
+		check_tod_alarm();
 		break;
 
 	case SDR:
@@ -485,7 +501,10 @@ void CIA_6526::serial_direction_change(bool output) {
 		(remaining == 15 && !(cnt_history & 4)))
 		serial_irq_pipe |= 2;
 	if (!output) {
-		serial_force_finish = (cnt_history & 6) != 6 ||
+		// The old 6526 also looks at the current CNT level (bit 0); the
+		// 6526A only at the two before it (VICE strange_extra_sdr_flags).
+		const uint8_t cnt_high = new_model ? 6 : 7;
+		serial_force_finish = (cnt_history & cnt_high) != cnt_high ||
 			(tx_edges != 2 && (tx_clock_pipe & 1) && !(tx_clock_pipe & 2));
 	} else if (serial_force_finish) {
 		serial_irq_pipe |= 2;
@@ -615,7 +634,12 @@ void CIA_6526::increment_tod() {
 		tod_sec = (sec_hi << 4) | sec_lo;
 	}
 
-	// Check alarm
+	check_tod_alarm();
+}
+
+// The alarm comparator runs whenever the clock or the alarm changes: on a
+// tick and on a register write (VICE check_ciatodalarm).
+void CIA_6526::check_tod_alarm() {
 	if (tod_10th == alarm_10th && tod_sec == alarm_sec &&
 		tod_min == alarm_min && tod_hr == alarm_hr) {
 		set_irq_flag(IM_TOD);

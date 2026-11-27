@@ -46,6 +46,52 @@ static void keyboard_scanning() {
     CHECK_EQ(bus->read(0xdc01), 0xdf);
     bus->keyboard.reset();
     bus->write(0xdc0e, 0);
+    // Port B drives a high output harder than one port A output can sink it:
+    // with both ports as outputs, a single key does not pull the column low,
+    // but two low rows on the same column do (VICE testprogs/CIA/ciaports).
+    bus->write(0xdc02, 0xff); bus->write(0xdc03, 0xff);
+    bus->write(0xdc00, 0xfe); bus->write(0xdc01, 0xff);
+    bus->keyboard.key_down(3);                      // row 0, column 3
+    CHECK_EQ(bus->read(0xdc01), 0xff);
+    bus->write(0xdc00, 0xfc);                       // rows 0 and 1 low
+    bus->keyboard.key_down(8 + 3);                  // row 1, column 3
+    CHECK_EQ(bus->read(0xdc01), 0xf7);
+    // A column held high does not pass a low on to other rows either.
+    bus->write(0xdc02, 0x01); bus->write(0xdc00, 0xfe);   // only row 0 driven
+    CHECK_EQ(bus->read(0xdc00), 0xfe);
+    bus->keyboard.reset();
+    bus->write(0xdc02, 0xff); bus->write(0xdc03, 0);
+}
+
+static void restore_shares_the_nmi_line() {
+    // RESTORE and CIA2 pull the same /NMI line, and the CPU acts on the falling
+    // edge. RESTORE alone gives one NMI; while CIA2 already holds the line low
+    // it gives none.
+    auto sys = std::make_unique<C64System>();
+    auto& bus = sys->bus;
+    std::memset(bus.kernal_rom, 0xea, sizeof(bus.kernal_rom));     // NOPs
+    bus.kernal_rom[0x1ffa] = 0x00; bus.kernal_rom[0x1ffb] = 0xf0;  // NMI   -> $F000
+    bus.kernal_rom[0x1ffc] = 0x00; bus.kernal_rom[0x1ffd] = 0xe0;  // RESET -> $E000
+    bus.kernal_rom[0x1000] = 0x4c; bus.kernal_rom[0x1001] = 0x00; bus.kernal_rom[0x1002] = 0xf0; // $F000: JMP $F000
+    bus.kernal_rom[0x0000] = 0x4c; bus.kernal_rom[0x0001] = 0x00; bus.kernal_rom[0x0002] = 0xe0; // $E000: JMP $E000
+    sys->reset();
+    auto run = [&](int steps) { for (int i = 0; i < steps; ++i) sys->cpu->step6502(); };
+    run(20);
+    CHECK_EQ(sys->cpu->get_pc() & 0xf000, 0xe000);
+    bus.press_restore();
+    run(20);
+    CHECK_EQ(sys->cpu->get_pc() & 0xf000, 0xf000);      // NMI taken
+
+    sys->reset();
+    run(20);
+    CHECK_EQ(sys->cpu->get_pc() & 0xf000, 0xe000);
+    bus.cia2_nmi = true; bus.update_cpu_nmi();          // CIA2 pulls the line low
+    run(20);
+    CHECK_EQ(sys->cpu->get_pc() & 0xf000, 0xf000);
+    sys->cpu->set_pc(0xe000);                           // back out of the handler
+    bus.press_restore();                                // no new edge: no NMI
+    run(20);
+    CHECK_EQ(sys->cpu->get_pc() & 0xf000, 0xe000);
 }
 
 static void write_cycles_ignore_ba() {
@@ -140,5 +186,5 @@ static void ultimax_graphics() {
         CHECK_EQ(pixel(), C64_PALETTE[(bank & 1) ? 7 : 6]);
     }
 }
-static void run_all() { keyboard_scanning(); write_cycles_ignore_ba(); hle_rejects_non_d64(); ultimax_graphics(); }
+static void run_all() { keyboard_scanning(); restore_shares_the_nmi_line(); write_cycles_ignore_ba(); hle_rejects_non_d64(); ultimax_graphics(); }
 TEST_MAIN()

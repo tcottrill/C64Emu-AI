@@ -135,6 +135,9 @@ void GCRDisk::unmount() {
     image.clear(); error_info.clear(); cur_track_gcr.clear();
     g64_track.clear(); g64_spd.clear(); g64_offsets.clear(); g64_image.clear(); g64 = false;
     is_mounted = false;
+    // Nothing is left to write: a later flush must not touch the old file.
+    image_path.clear();
+    track_dirty = image_dirty = false;
     track_prefix.clear();track_clocks = 3200000;rotation_clock = 0;
     head_pos = 0; head_bit = media_phase = cycle_accum = 0;
     was_writing = false; reset_reader();
@@ -214,6 +217,7 @@ std::vector<uint8_t> GCRDisk::build_track_gcr(int t) {
 
 // --- Head / rotation model (Task C) -----------------------------------------
 void GCRDisk::set_track(int t) {
+    flush_track();              // keep writes made on the track being left
     half_track = t * 2;
     rebuild_current_track();
 }

@@ -649,9 +649,9 @@ void App_KeyCallback(int vk_key, int scancode, int action, int mods)
 	// RESTORE is not part of the keyboard matrix; it triggers NMI.
 	// We only trigger on key-down.
 	if (vk_key == KEY_F12) {
-		if (action == 1 && g_c64->bus.cpu) {
+		if (action == 1) {
 			LOG_DEBUG("RESTORE: NMI (F12)");
-			g_c64->bus.cpu->nmi6502();
+			g_c64->bus.press_restore();   // pulses the /NMI line shared with CIA2
 		}
 		return;
 	}
@@ -712,7 +712,7 @@ bool App_Init() {
 	// ---------------------------------------------------------------------------
 	{
 		// Video standard
-		std::string stdStr = get_config_string("Video", "Standard", "NTSC");
+		const std::string stdStr = get_config_string(std::string("Video"), std::string("Standard"), std::string("NTSC"));
 		g_video_is_pal = (stdStr == "PAL");
 		g_video_fps = g_video_is_pal ? 50 : 60;
 		LOG_INFO("Loaded ini: Video.Standard=%s (%d fps)", stdStr.c_str(), g_video_fps);
@@ -745,13 +745,13 @@ bool App_Init() {
 	ReinitAudioForVideoStandard();
 
 	// Load ROMs
+	// With no ROM directory set, the default paths already point into roms/
+	// under the working directory.
 	if (!g_c64->init(rom_directory)) {
-		if (!rom_directory.empty() || !g_c64->init("roms/")) {
-			LOG_ERROR("ROMs not found");
-			delete g_c64;
-			g_c64 = nullptr;
-			return false;
-		}
+		LOG_ERROR("ROMs not found");
+		delete g_c64;
+		g_c64 = nullptr;
+		return false;
 	}
 
 	g_c64->set_video_standard(g_video_is_pal);
@@ -777,7 +777,7 @@ bool App_Init() {
 	// C64System::init based on whether the DOS ROM loaded. The ini can force
 	// hle, or force lle only if the DOS ROM actually loaded.
 	{
-		std::string driveStr = get_config_string("Drive", "Mode", "auto");
+		const std::string driveStr = get_config_string(std::string("Drive"), std::string("Mode"), std::string("auto"));
 		if (driveStr == "hle") {
 			g_c64->bus.drive_mode = C64Bus::DRIVE_HLE;
 			LOG_INFO("Loaded ini: Drive.Mode=hle (forced HLE)");
@@ -806,7 +806,6 @@ bool App_Init() {
 
 	// Old "Street Rod fix" (no BA stun for $D012-polling fastloaders). Default off.
 	{
-		extern void set_raster_loader_ba_hack(bool b);
 		const bool hack = get_config_int("Drive", "RasterLoaderBaHack", 0) != 0;
 		set_raster_loader_ba_hack(hack);
 		LOG_INFO("Loaded ini: Drive.RasterLoaderBaHack=%d", hack ? 1 : 0);

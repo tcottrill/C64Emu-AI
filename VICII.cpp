@@ -165,6 +165,9 @@ void VIC_II::reset() {
 	irq_sprite_sprite = false;
 	irq_sprite_data = false;
 	irq_lightpen = false;
+	// Release the IRQ line too: a reset with an interrupt pending must not
+	// leave the CPU's IRQ input asserted until software next writes $D019.
+	update_interrupts();
 }
 // -----------------------------------------------------------------------------
 // Register Access
@@ -242,8 +245,8 @@ void VIC_II::write(uint8_t reg, uint8_t data)
 		return;
 	}
 
-	// Collision registers are read-only
-	if (reg == SSCOL || reg == SDCOL) return;
+	// Collision registers and the light pen latches are read-only
+	if (reg == SSCOL || reg == SDCOL || reg == LPX || reg == LPY) return;
 
 	if (reg < 0x2F) {
 		regs[reg] = data;
@@ -566,6 +569,9 @@ void VIC_II::fetch_matrix() {
 }
 
 bool VIC_II::is_char_rom(uint16_t addr) const {
+	// The system PLA can take the character ROM out of the VIC's view (Ultimax
+	// cartridges); the fetch quirks that depend on ROM vs RAM must agree with it.
+	if (char_rom_hidden_callback && char_rom_hidden_callback()) return false;
 	return char_rom && (vic_bank_addr & 0x7000) == 0 && (addr & 0x7000) == 0x1000;
 }
 

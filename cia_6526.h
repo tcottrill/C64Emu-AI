@@ -41,6 +41,9 @@ public:
     void set_port_b_input(uint8_t value);
     uint8_t get_port_a_output();
     uint8_t get_port_b_output();
+    // Pins the chip actively drives, for resolving what is wired to the ports.
+    uint8_t port_a_driven_low() const { return (uint8_t)(ddra & ~pra); }
+    uint8_t port_b_driven_high() const { return (uint8_t)(ddrb & prb); }
     // Force PB6/PB7 to the timer A/B output levels where CRA/CRB bit 1 enables them.
     uint8_t apply_pb_timer_outputs(uint8_t pins) const;
     void flag_input(); // FLAG pin trigger
@@ -168,4 +171,5 @@ private:
     void run_ifr_cycle();
     void set_int(bool on);
     void increment_tod();
+    void check_tod_alarm();
 };

@@ -60,8 +60,9 @@ void Worker::run(Options options) {
         while(!stop_) {
             std::deque<Command> pending;
             { std::lock_guard<std::mutex> lock(mutex_); pending.swap(commands_); }
+            // Every queued command runs, also when a stop is already pending:
+            // a setting chosen just before closing the window must be saved.
             for(const auto& c:pending) {
-                if(stop_) break;
                 switch(c.action) {
                 case Action::Stop: break;
                 case Action::Key: if(active && !paused) App_KeyCallback(c.value,0,c.extra,0); break;
@@ -71,7 +72,8 @@ void Worker::run(Options options) {
                 case Action::Reset: App_ReleaseInput(); App_Reset(); break;
                 case Action::Cart: case Action::Prg: case Action::Disk: load(c.action,c.path); break;
                 case Action::Eject: App_ReleaseInput(); App_EjectCartridge(); break;
-                case Action::Pal: App_ReleaseInput(); App_SetVideoStandard(c.value!=0); break;
+                // The mixer restarts unmuted: have the pause state re-applied below.
+                case Action::Pal: App_ReleaseInput(); App_SetVideoStandard(c.value!=0); audio_paused=false; break;
                 case Action::Drive: App_SetDriveMode(c.value!=0); break;
                 case Action::Port: App_ReleaseInput(); App_SetJoystickPort(c.value); break;
                 case Action::Scheme: App_ReleaseInput(); App_SetJoystickKeyScheme(JoystickKeyScheme(c.value)); break;

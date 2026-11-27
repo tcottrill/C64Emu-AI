@@ -358,9 +358,12 @@ void ScanPads()
 		if (existing >= 0) {
 			if (s_devices[existing].IsOpen()) continue;
 			// Replugged: re-open in place so the pad keeps its joy[] slot.
-			if (s_devices[existing].Open(node.devNode, node.identity) &&
-			    s_devices[existing].kind() == EvdevKind::Gamepad)
-				AttachPad(existing, s_devices[existing]);
+			if (s_devices[existing].Open(node.devNode, node.identity)) {
+				if (s_devices[existing].kind() == EvdevKind::Gamepad)
+					AttachPad(existing, s_devices[existing]);
+				else
+					s_devices[existing].Close();   // node number reused by another device
+			}
 			continue;
 		}
 
@@ -371,10 +374,20 @@ void ScanPads()
 		// is trying to render.
 		if (std::find(s_examined.begin(), s_examined.end(), node.devNode) != s_examined.end())
 			continue;
-		s_examined.push_back(node.devNode);
 
 		EvdevDevice dev;
-		if (!dev.Open(node.devNode, node.identity)) continue;
+		if (!dev.Open(node.devNode, node.identity)) {
+			// A freshly plugged pad can be unreadable for a moment, until udev
+			// has applied its access rules. Try a few rescans before giving
+			// up on the node; a node that stays unreadable is then left alone.
+			static std::vector<std::pair<std::string, int>> s_openFailures;
+			auto it = std::find_if(s_openFailures.begin(), s_openFailures.end(),
+				[&node](const std::pair<std::string, int>& f) { return f.first == node.devNode; });
+			if (it == s_openFailures.end()) s_openFailures.emplace_back(node.devNode, 1);
+			else if (++it->second >= 3) { s_examined.push_back(node.devNode); s_openFailures.erase(it); }
+			continue;
+		}
+		s_examined.push_back(node.devNode);
 		if (dev.kind() != EvdevKind::Gamepad) continue;
 
 		s_devices.push_back(std::move(dev));

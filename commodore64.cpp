@@ -161,14 +161,32 @@ uint8_t C64Keyboard::scan(uint8_t row_select) {
 	return result;
 }
 
-void C64Keyboard::resolve_pins(uint8_t& rows, uint8_t& cols) const {
+void C64Keyboard::resolve_pins(uint8_t& rows, uint8_t& cols,
+	uint8_t strong_cols, uint8_t driven_low_rows) const {
 	// Closed keys connect the two ports in either direction. Propagate low
 	// levels until stable, including joystick grounding and multi-key ghosting.
+	//
+	// Port B drives a high output much harder than port A sinks a low one, so
+	// a column that port B outputs high (strong_cols) holds its level against a
+	// single closed key and passes nothing on. Two or more low port A outputs
+	// (driven_low_rows) on the same column do overpower it. This follows VICE
+	// read_ciapb / ciapb_forcelow and its testprogs/CIA/ciaports.
+	uint8_t overpowered = 0;
+	for (int col = 0; col < 8; ++col) {
+		const uint8_t bit = (uint8_t)(1 << col);
+		if (!(strong_cols & bit)) continue;
+		int sinks = 0;
+		for (int row = 0; row < 8; ++row)
+			if ((driven_low_rows & (1 << row)) && !(matrix[row] & bit)) ++sinks;
+		if (sinks >= 2) overpowered |= bit;
+	}
+	const uint8_t held_high = (uint8_t)(strong_cols & ~overpowered);
+
 	uint8_t old_rows, old_cols;
 	do {
 		old_rows = rows; old_cols = cols;
 		for (int row = 0; row < 8; ++row) {
-			if (!(rows & (1 << row))) cols &= matrix[row];
+			if (!(rows & (1 << row))) cols &= (uint8_t)(matrix[row] | held_high);
 			if ((uint8_t)~cols & (uint8_t)~matrix[row]) rows &= ~(1 << row);
 		}
 	} while (rows != old_rows || cols != old_cols);
@@ -224,6 +242,7 @@ C64Bus::C64Bus() {
 		if ((addr & 0x7000) == 0x1000) return char_rom[addr & 0xfff];
 		return ram[addr];
 	};
+	vic.char_rom_hidden_callback = [this] { return exrom && !game; };
 	// HLE drive needs a back-pointer to the bus, or check_traps() bails on its
 	// first line (!bus) and never intercepts the KERNAL -> "DEVICE NOT PRESENT".
 	disk.set_bus(this);
@@ -323,8 +342,8 @@ void C64Bus::setup_cia_callbacks() {
 		// it at the next instruction boundary. This callback fires from inside
 		// world_tick() (mid-instruction in cycle-accurate mode), so it must not
 		// call nmi6502() directly.
-		if (cpu) cpu->set_nmi_line(active);
 		cia2_nmi = active;
+		update_cpu_nmi();
 		};
 
 	// VIC IRQ -> CPU IRQ
@@ -346,6 +365,31 @@ void C64Bus::sync_iec_to_cia2() {
 	const uint8_t st = (uint8_t)((iec.atn_low() ? 1 : 0) | (iec.clk_low() ? 2 : 0) | (iec.data_low() ? 4 : 0));
 	if (st != iec_last_state) { iec_last_state = st; iec_quiet_cycles = 0; }
 	else if (iec_quiet_cycles < 0x7FFFFFFF) iec_quiet_cycles++;
+}
+
+// /NMI is one wired-OR line shared by CIA2 and the RESTORE key. The CPU acts
+// on the falling edge only, so RESTORE does nothing while CIA2 already holds
+// the line low, exactly as on the real machine.
+void C64Bus::update_cpu_nmi() {
+	if (cpu) cpu->set_nmi_line(cia2_nmi || restore_cycles > 0);
+}
+
+void C64Bus::press_restore() {
+	restore_cycles = RESTORE_PULSE_CYCLES;
+	update_cpu_nmi();
+}
+
+// Once per C64 cycle: the RESTORE pulse, and the TOD clocks. The CIA TOD pins
+// are fed from the mains frequency (50 or 60 Hz), not from the video frame
+// rate, which is 50.12 Hz PAL / 59.83 Hz NTSC and would drift minutes a day.
+void C64Bus::tick_slow_lines() {
+	if (restore_cycles > 0 && --restore_cycles == 0) update_cpu_nmi();
+	tod_clock_accum += is_pal ? 50 : 60;
+	if (tod_clock_accum >= cpu_freq) {
+		tod_clock_accum -= cpu_freq;
+		cia1.tod_tick();
+		cia2.tod_tick();
+	}
 }
 
 void C64Bus::update_cpu_irq() {
@@ -580,7 +624,7 @@ uint8_t C64Bus::read_io(uint16_t addr) {
 			cia1.set_port_b_input(0xff);
 			uint8_t rows = cia1.get_port_a_output() & joystick2.read();
 			uint8_t cols = cia1.get_port_b_output() & joystick1.read();
-			keyboard.resolve_pins(rows, cols);
+			keyboard.resolve_pins(rows, cols, cia1.port_b_driven_high(), cia1.port_a_driven_low());
 			// Read pin levels, including external lows on pins configured as
 			// outputs. A timer output enabled on PB6/PB7 drives its pin last:
 			// the keyboard matrix cannot pull it low (VICE read_ciapb order).
@@ -647,11 +691,7 @@ bool C64Bus::execute_cycle() {
 	cia1.execute_cycle();
 	cia2.execute_cycle();
 	
-	// TOD clocks are driven by video sync (50Hz PAL / 60Hz NTSC)
-	if (frame_complete) {
-		cia1.tod_tick();
-		cia2.tod_tick();
-	}
+	tick_slow_lines();
 
 	// Run SID Physics
 	int16_t sample = sid.clock();
@@ -725,7 +765,8 @@ bool C64Bus::world_tick() {
 	bool fc = vic.execute_cycle();
 	cia1.execute_cycle();
 	cia2.execute_cycle();
-	if (fc) { cia1.tod_tick(); cia2.tod_tick(); frame_done = true; }
+	if (fc) frame_done = true;
+	tick_slow_lines();
 
 	int16_t sample = sid.clock();
 	audio_accumulator += sample;
@@ -875,6 +916,10 @@ void C64Bus::reset() {
 
 	cpu_debt = 0;                 // don't carry CPU cycle-debt across a reset
 	drive_clock_accum = 0;
+	tod_clock_accum = 0;
+	restore_cycles = 0;
+	cia2_nmi = false;
+	update_cpu_nmi();             // release /NMI: a reset ends a RESTORE pulse
 	vic.set_vic_bank(0);         // CIA2 PA isn't written until the KERNAL runs; default bank 0
 
 	if (cpu) {
@@ -894,6 +939,9 @@ void C64Bus::reset() {
 	}
 
 	iec.reset();
+	// Releasing the lines is not serial traffic: do not let it start auto-warp.
+	iec_last_state = 0;
+	iec_quiet_cycles = 0x7FFFFFFF;
 	// A C64 reset does NOT reset the 1541: on real hardware the C64 RESET line never
 	// reaches the drive (it's a separate device on the serial bus). The drive keeps
 	// its RAM, CPU, head position and mounted disk across a C64 reset — so a floppy

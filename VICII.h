@@ -12,7 +12,6 @@ constexpr int C64_SCREEN_HEIGHT = 262;
 
 extern const uint32_t C64_PALETTE_PAL[16];
 extern const uint32_t C64_PALETTE_NTSC[16];
-extern const uint32_t* C64_ACTIVE_PALETTE;
 extern const uint32_t* C64_PALETTE;
 
 void C64_SetActivePalette(bool pal);
@@ -55,6 +54,11 @@ public:
     // All graphics, matrix, pointer and sprite fetches use this path.
     std::function<uint8_t(uint16_t)> memory_read_callback;
 
+    // Optional: true while the system PLA hides the character ROM from the
+    // VIC (Ultimax cartridge). Keeps is_char_rom() in step with the mapping
+    // that memory_read_callback applies.
+    std::function<bool()> char_rom_hidden_callback;
+
     // Rendering Offsets
     int x_output_offset_pixels = 0;
     int y_output_offset_pixels = 0;
@@ -74,9 +78,6 @@ public:
     // CPU Interface
     uint8_t read(uint8_t reg);
     void write(uint8_t reg, uint8_t data);
-
-    // Light Pen Trigger (Called by CIA/Input)
-    void trigger_light_pen();
 
     // Core Processing
     // Returns true if a V-Sync/Frame End occurred this cycle

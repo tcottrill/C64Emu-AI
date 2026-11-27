@@ -165,7 +165,11 @@ public:
 	void key_down(uint8_t key_code);
 	void key_up(uint8_t key_code);
 	uint8_t scan(uint8_t row_select);
-	void resolve_pins(uint8_t& rows, uint8_t& cols) const;
+	// Settle the port A (rows) and port B (cols) pin levels through the closed
+	// keys. strong_cols: columns port B drives high as outputs. driven_low_rows:
+	// rows port A drives low as outputs.
+	void resolve_pins(uint8_t& rows, uint8_t& cols,
+		uint8_t strong_cols = 0, uint8_t driven_low_rows = 0) const;
 private:
 	uint8_t matrix[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 };
@@ -237,6 +241,18 @@ public:
 
 	int cpu_debt = 0;            // CPU cycle-debt carried across the execute_frame loop
 	int drive_clock_accum = 0;   // fractional drive-clock accumulator (1MHz vs cpu_freq)
+	int tod_clock_accum = 0;     // mains-frequency accumulator for the CIA TOD pins
+	// RESTORE holds /NMI low for a short pulse (the key feeds a one-shot, so a
+	// held key gives one NMI). 2000 cycles is about 2 ms.
+	static constexpr int RESTORE_PULSE_CYCLES = 2000;
+	int restore_cycles = 0;
+	void press_restore();        // RESTORE key down
+	void update_cpu_nmi();       // drive the CPU /NMI pin from CIA2 and RESTORE
+	void tick_slow_lines();      // per cycle: RESTORE pulse and TOD clock inputs
+
+	// The std::function callbacks installed by the constructor capture `this`.
+	C64Bus(const C64Bus&) = delete;
+	C64Bus& operator=(const C64Bus&) = delete;
 
 	std::vector<int16_t> audio_buffer;
 	float cycles_per_sample = 0.0f;
@@ -330,5 +346,9 @@ public:
 };
 
 extern C64Bus* g_c64_bus;
+
+// Old "Street Rod fix": skip the VIC bad-line stun for $D012-polling
+// fastloaders during a low-level drive transfer. Off by default.
+void set_raster_loader_ba_hack(bool on);
 
 #endif // COMMODORE64_H
