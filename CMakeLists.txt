@@ -148,7 +148,7 @@ if(NOT WIN32)
   target_link_libraries(c64_glew PUBLIC OpenGL::EGL)
 endif()
 
-set(sources frontend/app.cpp frontend/about.cpp frontend/image.cpp frontend/gl_view.cpp frontend/tv_dialog.cpp)
+set(sources frontend/app.cpp frontend/about.cpp frontend/image.cpp frontend/gl_view.cpp frontend/tv_dialog.cpp frontend/tv_presets.cpp)
 # PNGs compiled in as byte arrays: the app icon at 256 px (made by tools/make-icons.py),
 # which appIconImage scales for the window and About box, and the Ko-fi cup logo for the
 # Ko-fi button (the rest of the button is drawn).
@@ -216,4 +216,10 @@ if(BUILD_TESTING)
   # Opens the real window with a synthetic picture (no ROMs, no audio) and exits.
   # Needs a display (on Linux, run the tests from a desktop or WSLg session).
   add_test(NAME smoke_test COMMAND c64emu --smoke-test)
+  # The TV preset files: file names, save and load, forgiving parsing. No window and no GL
+  # context; it links GLEW only because GlView's knob table lives in gl_view.cpp.
+  add_executable(test_tv_presets tests/test_tv_presets.cpp frontend/tv_presets.cpp frontend/gl_view.cpp)
+  target_include_directories(test_tv_presets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/frontend)
+  target_link_libraries(test_tv_presets PRIVATE c64_host c64_glew wx::base)
+  add_test(NAME tv_presets COMMAND test_tv_presets WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif()

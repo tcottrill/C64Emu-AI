@@ -49,6 +49,9 @@ bool house_smoke=false, smoke_about=false;
 int smoke_delay_ms=0;          // --smoke-ms N: how long --smoke-test waits before it captures and exits
 int scaling_override=-1;      // --smooth / --sharp / --crisp / --tv: this run only, nothing saved
 int tv_preset_override=-1;    // --tv-preset N: a TV preset for this run only, nothing saved
+std::string tv_user_preset_name;                // --tv-preset NAME: a user preset (tv-presets folder), same rules
+const TvPreset* tv_user_preset=nullptr;         // resolved in OnInit once the data folder is known
+std::vector<TvPreset> tv_user_presets;
 bool smoke_tv_dialog=false;   // --tv-dialog: open the TV settings at start (the smoke capture then shows them)
 wxString smoke_screenshot;
 int result_code=0;
@@ -238,6 +241,7 @@ public:
         for(int i=0;i<GlView::tv_knob_count;++i){const auto& knob=GlView::tv_knob(i);
             gl_.set_tv_value(i,float(wxConfigBase::Get()->ReadDouble(wxString("tv_")+knob.name,knob.initial)));}
         if(tv_preset_override>=0)gl_.apply_tv_preset(tv_preset_override);
+        if(tv_user_preset)for(int i=0;i<GlView::tv_knob_count;++i)gl_.set_tv_value(i,tv_user_preset->values[i]);
         settings->AppendSeparator();
         settings->AppendCheckItem(PauseInactive,"Pause When &Inactive")->Check(pause_inactive_);
         settings->AppendCheckItem(CaptureClick,"&Capture Mouse on Click (F10 releases)")->Check(capture_on_click_);
@@ -730,11 +734,15 @@ public:
             else if(arg=="--monitor-id"||arg=="-monitorid")monitor_id_override=next();
 #endif
             else if(arg=="--smooth")scaling_override=0;else if(arg=="--sharp")scaling_override=1;else if(arg=="--crisp")scaling_override=2;else if(arg=="--tv")scaling_override=3;
-            else if(arg=="--tv-preset"){long n=-1;if(!wxString::FromUTF8(next()).ToLong(&n)||n<0||n>=GlView::tv_preset_count){wxMessageBox(wxString::Format("--tv-preset takes a number from 0 to %d.",GlView::tv_preset_count-1),"C64 Emulator",wxOK|wxICON_ERROR);return false;}tv_preset_override=int(n);}
+            else if(arg=="--tv-preset"){
+                const wxString value=wxString::FromUTF8(next());long n=-1;
+                if(value.ToLong(&n)){if(n<0||n>=GlView::tv_preset_count){wxMessageBox(wxString::Format("--tv-preset takes a number from 0 to %d, or the name of a preset you saved.",GlView::tv_preset_count-1),"C64 Emulator",wxOK|wxICON_ERROR);return false;}tv_preset_override=int(n);}
+                else if(value.empty()){wxMessageBox("--tv-preset needs a number from 0 to "+wxString::Format("%d",GlView::tv_preset_count-1)+", or the name of a preset you saved.","C64 Emulator",wxOK|wxICON_ERROR);return false;}
+                else tv_user_preset_name=value.ToUTF8().data();}
             else if(arg=="--tv-dialog")smoke_tv_dialog=true;
             else if(arg=="--smoke-test")house_smoke=true;else if(arg=="--about")smoke_about=true;else if(arg=="--smoke-ms")smoke_delay_ms=atoi(next().c_str());else if(arg=="--screenshot")smoke_screenshot=wxString::FromUTF8(next());
             else if(arg=="--smoke")smoke_output=next();else if(arg=="--silent")options.silent=true;else if(arg=="-cycle"||arg=="/cycle"||arg=="--cycle")options.cycle=true;
-            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [--smooth | --sharp | --crisp | --tv] [--tv-preset N] [--tv-dialog] [FILE]\n\n--tv-preset N: TV look 0 Good monitor, 1 Family TV, 2 Worn out, for this run only. --tv-dialog: open TV Settings at start.\n\nTesting: --smoke-test [--about] [--screenshot PNG] [--smoke-ms N]","C64Emu");return false;}
+            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [--smooth | --sharp | --crisp | --tv] [--tv-preset N|NAME] [--tv-dialog] [FILE]\n\n--tv-preset: TV look, for this run only: N is 0 Good monitor, 1 Family TV, 2 Worn out; NAME is a preset you saved in TV Settings (the tv-presets folder). --tv-dialog: open TV Settings at start.\n\nTesting: --smoke-test [--about] [--screenshot PNG] [--smoke-ms N]","C64Emu");return false;}
             else if(arg.StartsWith("-")){wxMessageBox("Unknown option: "+arg+"\nRun with --help for the list of options.","C64 Emulator",wxOK|wxICON_ERROR);return false;}
             else options.startup=arg.ToUTF8().data();}
         if(!options.startup.empty())options.startup=std::filesystem::absolute(std::filesystem::u8path(options.startup)).u8string();
@@ -752,6 +760,12 @@ public:
         if(!wxFileName::Mkdir(data,wxS_DIR_DEFAULT,wxPATH_MKDIR_FULL)&&!wxDirExists(data)){wxMessageBox("Cannot create the data folder:\n"+data,"C64 Emulator",wxOK|wxICON_ERROR);return false;}
         wxFileName data_path(data,wxEmptyString);data_path.MakeAbsolute();data=data_path.GetPath();
         wxSetWorkingDirectory(data);
+        if(!tv_user_preset_name.empty()){
+            tv_user_presets=load_tv_presets();
+            const wxString wanted=wxString::FromUTF8(tv_user_preset_name.c_str());
+            for(const TvPreset& p:tv_user_presets)if(wanted.CmpNoCase(wxString::FromUTF8(p.name.c_str()))==0){tv_user_preset=&p;break;}
+            if(!tv_user_preset){wxMessageBox("There is no TV preset named \""+wanted+"\" in\n"+wxString::FromUTF8(tv_preset_folder().c_str()),"C64 Emulator",wxOK|wxICON_ERROR);return false;}
+        }
         if(options.config.empty())options.config=std::string((data+"/c64Emu.ini").ToUTF8());
         // Read startup placement before the worker starts owning INI state.
         SetIniFile(options.config.c_str());

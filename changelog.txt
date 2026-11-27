@@ -1,6 +1,8 @@
 ## C64Emu - Windows/Linux frontend, bit-level 1541 and review fixes (2026-11-26)
 
 ### Frontend and platform
+- TV Settings: save your own TV presets (Save As, Delete, Open Presets Folder) as small .c64tv text
+  files in the tv-presets folder of the data folder, shareable between machines; --tv-preset NAME
 - House wxWidgets setup: wxWidgets 3.3.4 as a submodule, static build, button row with Ko-fi and About,
   theme choice in About, icon pipeline (tools/make-icons.py), build.bat / vs2022.bat, and the four
   release files (Inno Setup installer, portable zip, AppImage, Flatpak) from tools/build-all.ps1
