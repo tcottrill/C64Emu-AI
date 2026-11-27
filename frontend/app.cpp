@@ -407,16 +407,15 @@ public:
         }
         wxSize size=canvas_->GetClientSize(); int w=size.x,h=size.y;
         if(w<1||h<1)return;
-        if(IsFullScreen()) {
-            double aspect=4.0/3.0*(state_.pal?0.9375:0.75)*(state_.pal?1.0:262.0/246.0);
-            if(double(w)/h>=aspect){h=int(h*.98);w=int(h*aspect);}else{w=int(w*.98);h=int(w/aspect);}
-        } else {
-            // In a window the picture keeps the shape of its scale steps and is
-            // centred: the button row can make the canvas wider than the picture.
-            const wxSize unit=picture_size(1,state_.pal);
-            const double aspect=double(unit.x)/unit.y;
-            if(double(w)/h>=aspect)w=int(h*aspect+0.5);else h=int(w/aspect+0.5);
-        }
+        // One picture shape everywhere: that of the window's scale steps (pixel
+        // dimensions times the pixel aspect ratio), so nothing changes shape between
+        // a window and fullscreen. The picture is centred; fullscreen leaves a small
+        // margin. (The old fullscreen formula applied the pixel aspect ratio to a
+        // 4:3 box, which squeezed the picture to about 1.07:1 on NTSC.)
+        const wxSize unit=picture_size(1,state_.pal);
+        const double aspect=double(unit.x)/unit.y;
+        if(IsFullScreen()){w=int(w*.98);h=int(h*.98);}
+        if(double(w)/h>=aspect)w=int(h*aspect+0.5);else h=int(w/aspect+0.5);
         w=std::max(1,w);h=std::max(1,h);
         // Let the platform renderer stretch the native-size bitmap. Resampling
         // the image in software on every paint stalls the UI thread at
