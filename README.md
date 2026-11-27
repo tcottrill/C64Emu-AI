@@ -304,6 +304,8 @@ These are the standard Commodore 64 ROM files. They must be obtained legally fro
 
 ## Loading Programs
 
+The Open button (File → Open, Ctrl+O) and dropping a file on the window pick the loader automatically, from the file's content first and its extension second; the Load Disk, Load PRG and Load Cart items in the File menu remain for choosing it yourself.
+
 ### PRG Files
 PRG files are the most common C64 program format. They include a 2-byte load address header.
 

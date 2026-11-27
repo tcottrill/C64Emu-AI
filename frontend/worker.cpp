@@ -1,4 +1,5 @@
 #include "worker.h"
+#include "file_kind.h"
 #include "iniFile.h"
 #include "host/audio/mixer.h"
 #include <algorithm>
@@ -35,25 +36,35 @@ void Worker::run(Options options) {
         const std::string saved=options.roms_explicit ? std::string() : get_config_string(std::string("Paths"),std::string("RomDir"),std::string());
         if(saved.empty() || !boot(saved)) boot(options.roms);
         if(!state.loaded) { state.error=missing_roms; ++state.error_revision; }
-        auto load=[&](Action action,const std::string& path,bool notify=true) {
+        auto unknown_kind=[&](const std::string& path) {
+            state.notice.clear();
+            state.error="Cannot tell what kind of file this is: "+path+"\nUse File > Load Disk, Load PRG or Load Cart to choose.";
+            ++state.error_revision;
+        };
+        // from_open: the kind was guessed by Action::Open, so a cartridge also gets a notice
+        // (inserting one resets the C64, which the user did not ask for by name).
+        auto load=[&](Action action,const std::string& path,bool notify=true,bool from_open=false) {
             state.notice.clear();
             bool ok=action==Action::Cart ? App_LoadRom(path) : action==Action::Prg ? App_LoadPRG(path) : App_LoadDisk(path);
             state.error=ok ? "" : "Unable to load: "+path;
             ++state.error_revision;
-            if(ok&&notify&&(action==Action::Prg||action==Action::Disk)) {
-                state.notice=action==Action::Prg ? "PRG loaded. Type RUN and press ENTER if needed." : "Disk mounted. Use LOAD\"$\",8 to list.";
+            if(ok&&notify&&(action==Action::Prg||action==Action::Disk||(from_open&&action==Action::Cart))) {
+                state.notice=action==Action::Prg ? "PRG loaded. Type RUN and press ENTER if needed." : action==Action::Disk ? "Disk mounted. Use LOAD\"$\",8 to list." : "Cartridge inserted. The machine was reset.";
                 ++state.notice_revision;
             }
         };
+        auto action_of=[](FileKind kind) { return kind==FileKind::Program ? Action::Prg : kind==FileKind::Disk ? Action::Disk : Action::Cart; };
         // Startup execution precedes interactive readiness and housekeeping.
         if(state.loaded && !options.startup.empty() && !stop_) {
-            auto ext=std::filesystem::u8path(options.startup).extension().string();
-            std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return char(std::tolower(c));});
-            if(ext==".prg") {
-                for(int frame=0;frame<600&&!stop_&&!App_BasicReady();++frame)App_Update();
-                if(!stop_&&!App_BasicReady()) {state.error="BASIC did not become ready for startup PRG.";++state.error_revision;}
+            const FileKind kind=detect_file_kind(options.startup);
+            if(kind==FileKind::Unknown) unknown_kind(options.startup);
+            else {
+                if(kind==FileKind::Program) {
+                    for(int frame=0;frame<600&&!stop_&&!App_BasicReady();++frame)App_Update();
+                    if(!stop_&&!App_BasicReady()) {state.error="BASIC did not become ready for startup PRG.";++state.error_revision;}
+                }
+                if(!stop_&&state.error.empty())load(action_of(kind),options.startup,false);
             }
-            if(!stop_&&state.error.empty())load(ext==".prg" ? Action::Prg : (ext==".d64" || ext==".g64") ? Action::Disk : Action::Cart, options.startup,false);
         }
         state.ready=true;
         auto deadline=std::chrono::steady_clock::now();
@@ -71,6 +82,11 @@ void Worker::run(Options options) {
                 case Action::Pause: paused=c.value!=0; App_ReleaseInput(); break;
                 case Action::Reset: App_ReleaseInput(); App_Reset(); break;
                 case Action::Cart: case Action::Prg: case Action::Disk: load(c.action,c.path); break;
+                case Action::Open: {
+                    const FileKind kind=detect_file_kind(c.path);
+                    if(kind==FileKind::Unknown) unknown_kind(c.path); else load(action_of(kind),c.path,true,true);
+                    break;
+                }
                 case Action::Eject: App_ReleaseInput(); App_EjectCartridge(); break;
                 // The mixer restarts unmuted: have the pause state re-applied below.
                 case Action::Pal: App_ReleaseInput(); App_SetVideoStandard(c.value!=0); audio_paused=false; break;

@@ -37,7 +37,7 @@ using namespace frontend;
 namespace {
 enum { Cart=wxID_HIGHEST+1,Eject,Prg,Disk,Reset,Pause,Shot,Pal,Ntsc,Lle,Hle,
        Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp,RomDir,PauseInactive,CaptureClick,
-       FilterSmooth,FilterSharp,FilterCrisp,FilterTv,TvSettings };
+       FilterSmooth,FilterSharp,FilterCrisp,FilterTv,TvSettings,Open };
 // Saved names of the Settings > Screen Type choices, in menu order (they match ScreenType).
 const char* const filter_names[]={"smooth","sharp","crisp","tv"};
 Options options;
@@ -201,6 +201,7 @@ public:
         SetIcons(appIcons());
         auto bar=new wxMenuBar;
         auto file=new wxMenu;
+        file->Append(Open,"&Open...\tCtrl+O"); file->AppendSeparator();
         file->Append(Cart,"Load &Cart..."); file->Append(Eject,"&Eject Cart");
         file->Append(Prg,"Load &PRG..."); file->Append(Disk,"Load &Disk...");
         file->AppendSeparator(); file->Append(RomDir,"Set R&OM Folder...");
@@ -269,7 +270,7 @@ public:
             row->Add(button,0,(row->GetItemCount()?wxLEFT:0)|wxALIGN_CENTER_VERTICAL,FromDIP(6));
             return button;
         };
-        add("Load Disk...",Disk); add("Load PRG...",Prg); add("Load Cart...",Cart);
+        add("Open...",Open);
         add("Reset",Reset); pause_button_=add("Pause",Pause); add("Screenshot...",Shot); add("Quit",wxID_EXIT);
         row->AddStretchSpacer();
         row->Add(makeKofiButton(bar_),0,wxLEFT|wxALIGN_CENTER_VERTICAL,FromDIP(12));
@@ -298,6 +299,9 @@ public:
 #else
         Centre();
 #endif
+        // Dropping a file opens it like File > Open. The canvas covers most of the window, so it takes drops too.
+        DragAcceptFiles(true);canvas_->DragAcceptFiles(true);
+        Bind(wxEVT_DROP_FILES,&MainFrame::dropped,this);canvas_->Bind(wxEVT_DROP_FILES,&MainFrame::dropped,this);
         canvas_->Bind(wxEVT_PAINT,[this](wxPaintEvent&){paint();});
         canvas_->Bind(wxEVT_SIZE,[this](wxSizeEvent& e){update_mouse_clip();canvas_->Refresh(false);e.Skip();});
         for(auto event:{wxEVT_LEFT_DOWN,wxEVT_RIGHT_DOWN,wxEVT_MIDDLE_DOWN,wxEVT_AUX1_DOWN,wxEVT_AUX2_DOWN})
@@ -417,6 +421,7 @@ public:
         if(k==121) {if(down)release();return;}
         if(k==122) {if(down&&!e.IsAutoRepeat())worker_.post({Action::Warp});return;}
         if(k==13&&e.AltDown()) {if(down&&!e.IsAutoRepeat())toggle_fullscreen();return;}
+        if(e.ControlDown()&&!e.AltDown()&&k=='O') {if(down&&!e.IsAutoRepeat()&&!modal_&&!closing_)open_file();return;}   // File > Open (Ctrl+O): not a C64 key
         if(!k||modal_||closing_)return;
 #ifdef __WXMSW__
         // With both Shift keys held, Windows reports only one key-up, for the
@@ -590,8 +595,21 @@ public:
         box->Add(dialog.CreateButtonSizer(wxOK|wxCANCEL),0,wxALL|wxALIGN_RIGHT,12);dialog.SetSizerAndFit(box);
         if(dialog.ShowModal()==wxID_OK){Command c{Action::Custom};c.keys=keys;worker_.post(c);}end_modal();
     }
+    // File > Open and the Open button: the worker decides from the file what it is.
+    void open_file() {
+        begin_modal();
+        wxFileDialog dialog(this,"Open C64 File",{},{},"C64 files (*.d64;*.g64;*.prg;*.p00;*.crt;*.bin)|*.d64;*.g64;*.prg;*.p00;*.crt;*.bin|Disk images (*.d64;*.g64)|*.d64;*.g64|Programs (*.prg;*.p00)|*.prg;*.p00|Cartridges (*.crt;*.bin)|*.crt;*.bin|All files|*",wxFD_OPEN|wxFD_FILE_MUST_EXIST);
+        if(dialog.ShowModal()==wxID_OK){Command c{Action::Open};c.path=dialog.GetPath().ToUTF8().data();worker_.post(c);}
+        end_modal();
+    }
+    void dropped(wxDropFilesEvent& e) {
+        if(closing_||IsBeingDeleted()||modal_||e.GetNumberOfFiles()<1)return;
+        Command c{Action::Open};c.path=e.GetFiles()[0].ToUTF8().data();worker_.post(c);
+        canvas_->SetFocus();
+    }
     void menu(wxCommandEvent& e) {
         int id=e.GetId(); if(closing_)return;
+        if(id==Open){open_file();return;}
         if(id==wxID_EXIT){Close();return;}if(id==Fullscreen){toggle_fullscreen();return;}
         if(id==wxID_ABOUT){show_about();return;}
 #ifdef __WXMSW__

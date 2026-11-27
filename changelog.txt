@@ -1,6 +1,8 @@
 ## C64Emu - Windows/Linux frontend, bit-level 1541 and review fixes (2026-11-26)
 
 ### Frontend and platform
+- One Open button (File > Open, Ctrl+O) and drag and drop replace the three load buttons: the program
+  tells a disk, a program and a cartridge apart from the file's content, then its extension
 - TV Settings: save your own TV presets (Save As, Delete, Open Presets Folder) as small .c64tv text
   files in the tv-presets folder of the data folder, shareable between machines; --tv-preset NAME
 - House wxWidgets setup: wxWidgets 3.3.4 as a submodule, static build, button row with Ko-fi and About,

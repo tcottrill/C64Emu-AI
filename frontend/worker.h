@@ -11,7 +11,7 @@
 #include <thread>
 
 namespace frontend {
-enum class Action { Stop, Key, Release, Active, Pause, Reset, Cart, Eject, Prg, Disk, Pal, Drive, Port, Scheme, Custom, Scale, Warp, Monitor, Roms };
+enum class Action { Stop, Key, Release, Active, Pause, Reset, Cart, Eject, Prg, Disk, Pal, Drive, Port, Scheme, Custom, Scale, Warp, Monitor, Roms, Open };
 struct Command {
     Action action;
     int value=0, extra=0;
