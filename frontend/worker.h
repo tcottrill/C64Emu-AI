@@ -31,6 +31,7 @@ enum class Action {
     Scheme,
     Custom,
     Scale,
+    Toolbar,    // value: 1 shows the button row, 0 hides it (saved as [Display] ShowToolbar)
     Warp,
     Monitor,
     Roms,

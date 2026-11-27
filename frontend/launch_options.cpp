@@ -19,9 +19,11 @@ const char* const help_text =
     "--tv-preset: TV look, for this run only: N is 0 Good monitor, 1 Family TV, 2 Worn out; "
     "NAME is a preset you saved in TV Settings (the tv-presets folder). "
     "--tv-dialog: open TV Settings at start.\n\n"
-    "Testing: --smoke-test [--about] [--keyboard-dialog] [--drive-light N] [--screenshot PNG] [--smoke-ms N]\n"
+    "Testing: --smoke-test [--about] [--keyboard-dialog] [--drive-light N] [--hide-toolbar] [--screenshot PNG] "
+    "[--smoke-ms N]\n"
     "--keyboard-dialog: with --smoke-test, open Settings > Keyboard and capture it.\n"
-    "--drive-light N: with --smoke-test, show the drive light lit with track N.";
+    "--drive-light N: with --smoke-test, show the drive light lit with track N.\n"
+    "--hide-toolbar: start without the button row, for this run only (Settings > Show Toolbar is not saved).";
 
 ParseResult failure(const wxString& message, const wxString& title, long style) {
     ParseResult result;
@@ -126,6 +128,8 @@ ParseResult parse_command_line(const std::vector<wxString>& args, LaunchOptions&
             launch.keyboard_dialog_at_start = true;
         } else if (arg == "--drive-light") {
             launch.drive_light_track = std::clamp(atoi(next().c_str()), 0, 99);
+        } else if (arg == "--hide-toolbar") {
+            launch.hide_toolbar = true;
         } else if (arg == "--smoke-test") {
             launch.house_smoke = true;
         } else if (arg == "--about") {
@@ -212,6 +216,7 @@ bool prepare_launch(LaunchOptions& launch, wxString* error) {
     // Read startup placement before the worker starts owning INI state.
     SetIniFile(worker.config.c_str());
     launch.initial_scale = std::clamp(get_config_int("Display", "Scale", 3), 1, 4);
+    launch.show_toolbar = get_config_int("Display", "ShowToolbar", 1) != 0;
     launch.initial_pal = get_config_string(std::string("Video"), std::string("Standard"), std::string("NTSC")) == "PAL";
 #ifdef __WXMSW__
     launch.starting_monitor =

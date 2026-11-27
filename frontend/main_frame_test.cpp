@@ -124,7 +124,7 @@ void MainFrame::smoke_check_input() {
 void MainFrame::smoke_report() {
     Layout();
     const wxSize expected = picture_size(2, state_.pal);
-    bool ok = parity_ok_ && state_.frames == paused_frames_ && state_.loaded && state_.frame && state_.error.empty()
+    bool ok = parity_ok_ && toolbar_ok_ && state_.frames == paused_frames_ && state_.loaded && state_.frame && state_.error.empty()
               // The canvas is exactly the picture: the window follows the picture width and the button
               // row wraps to it, also after fullscreen.
               && !IsFullScreen() && canvas_->GetClientSize() == expected;
@@ -134,15 +134,16 @@ void MainFrame::smoke_report() {
     }
     std::ofstream report(std::filesystem::u8path(launch_.smoke_output + ".txt"));
     report << (ok ? "PASS" : "FAIL") << " frames=" << state_.frames << " paused_resize_fullscreen=1 parity="
-           << parity_ok_ << " canvas=" << canvas_->GetClientSize().x << "x" << canvas_->GetClientSize().y << "\n";
+           << parity_ok_ << " toolbar=" << toolbar_ok_ << " canvas=" << canvas_->GetClientSize().x << "x" << canvas_->GetClientSize().y << "\n";
     exit_code_ = ok ? 0 : 1;
     Close();
     Close();
-    smoke_stage_ = 4;
+    smoke_stage_ = 7;
 }
 
 // --smoke PREFIX: one step per tick. Stages: 0 wait for boot and check input, 1 wait for the
-// pause, 2 resized and fullscreen, 3 back to a window, then report.
+// pause, 2 resized and fullscreen, 3 back to a window, 4 Show Toolbar off, 5 and on again, 6 back to the
+// start state, then report.
 void MainFrame::smoke() {
     ++smoke_ticks_;
     if (smoke_ticks_ > smoke_timeout_ticks) {
@@ -191,8 +192,48 @@ void MainFrame::smoke() {
         smoke_stage_ = 3;
         smoke_ticks_ = 0;
     } else if (smoke_stage_ == 3 && smoke_ticks_ > 20) {
+        smoke_toolbar_start_ = show_toolbar_;
+        smoke_set_toolbar(false);
+        smoke_stage_ = 4;
+        smoke_ticks_ = 0;
+    } else if (smoke_stage_ == 4 && smoke_ticks_ > 10) {
+        smoke_check_toolbar(false);
+        smoke_set_toolbar(true);
+        smoke_stage_ = 5;
+        smoke_ticks_ = 0;
+    } else if (smoke_stage_ == 5 && smoke_ticks_ > 10) {
+        smoke_check_toolbar(true);
+        // Back to how the run started; a start with --hide-toolbar must not save anything.
+        if (!smoke_toolbar_start_) {
+            set_toolbar(false, !launch_.hide_toolbar);
+        }
+        smoke_stage_ = 6;
+        smoke_ticks_ = 0;
+    } else if (smoke_stage_ == 6 && smoke_ticks_ > 10) {
         smoke_report();
     }
+}
+
+// Settings > Show Toolbar chosen from the menu: the same menu event the item sends. A run started
+// with --hide-toolbar must leave the ini alone, so it calls the same function without the save.
+void MainFrame::smoke_set_toolbar(bool show) {
+    if (launch_.hide_toolbar) {
+        set_toolbar(show, false);
+        return;
+    }
+    wxCommandEvent event(wxEVT_MENU, ShowToolbar);
+    event.SetInt(show ? 1 : 0);
+    event.SetEventObject(this);
+    ProcessWindowEvent(event);
+}
+
+// The window is the picture, plus the row's height only while the row is shown.
+void MainFrame::smoke_check_toolbar(bool shown) {
+    const wxSize picture = picture_size(2, state_.pal);
+    const int row = shown ? bar_->GetSize().y : 0;
+    const wxSize client = GetClientSize();
+    toolbar_ok_ &= bar_->IsShown() == shown && show_toolbar_ == shown && (!shown || row > 0) &&
+                   client.x == picture.x && client.y == picture.y + row && canvas_->GetClientSize() == picture;
 }
 
 }

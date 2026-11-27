@@ -64,6 +64,8 @@ wxMenu* MainFrame::build_settings_menu() {
     settings->AppendSeparator();
     settings->AppendCheckItem(PauseInactive, "Pause When &Inactive")->Check(pause_inactive_);
     settings->AppendCheckItem(CaptureClick, "&Capture Mouse on Click (F10 releases)")->Check(capture_on_click_);
+    // No accelerator: every plain key and most Ctrl and Alt combinations belong to the C64 keyboard.
+    settings->AppendCheckItem(ShowToolbar, "Show Tool&bar")->Check(show_toolbar_);
 #ifdef __WXMSW__
     monitor_menu_ = new wxMenu;
     settings->AppendSubMenu(monitor_menu_, "Startup &Monitor");
@@ -78,6 +80,7 @@ void MainFrame::build_menu_bar() {
     bar->Append(build_file_menu(), "&File");
     bar->Append(build_settings_menu(), "&Settings");
     auto help = new wxMenu;
+    help->Append(Kofi, "&Support me on Ko-fi");   // the button row's cup, for when the row is hidden
     help->Append(wxID_ABOUT, "&About...");
     bar->Append(help, "&Help");
     SetMenuBar(bar);
@@ -177,6 +180,14 @@ void MainFrame::on_command(wxCommandEvent& event) {
         show_about();
         return;
     }
+    if (id == Kofi) {
+        openKofiPage();
+        return;
+    }
+    if (id == ShowToolbar) {
+        set_toolbar(event.IsChecked());
+        return;
+    }
 #ifdef __WXMSW__
     auto monitor = monitor_items_.find(id);
     if (monitor != monitor_items_.end()) {
@@ -266,6 +277,20 @@ void MainFrame::toggle_window_option(int id, bool checked) {
     wxConfigBase::Get()->Flush();
     if (!capture_on_click_ && captured_) {
         release();
+    }
+}
+
+// Settings > Show Toolbar: the window keeps the picture's exact size, so it shrinks or grows by the
+// row's height. In fullscreen the row stays hidden; leaving fullscreen applies the setting.
+void MainFrame::set_toolbar(bool show, bool save) {
+    show_toolbar_ = show;
+    GetMenuBar()->Check(ShowToolbar, show);
+    if (save) {
+        worker_.post({Action::Toolbar, show ? 1 : 0});
+    }
+    if (!IsFullScreen()) {
+        bar_->Show(show);
+        size_window(state_.scale, state_.pal);
     }
 }
 

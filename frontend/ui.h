@@ -21,5 +21,7 @@ void showAbout(wxWindow* parent);
 wxApp::Appearance savedAppearance();
 // The drawn "Support me on Ko-fi" button; opens ko-fi.com/timcottrill. compact: the cup logo alone.
 wxWindow* makeKofiButton(wxWindow* parent, bool compact = false);
+// Opens the same page in the browser (the Help menu entry).
+void openKofiPage();
 
 }

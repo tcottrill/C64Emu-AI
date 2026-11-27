@@ -46,7 +46,7 @@ private:
         Arrows, Wasd, Numpad, Custom,
         Fullscreen, Warp, RomDir, PauseInactive, CaptureClick,
         FilterSmooth, FilterSharp, FilterCrisp, FilterTv,
-        TvSettings, Open, KeyboardSettings,
+        TvSettings, Open, KeyboardSettings, ShowToolbar, Kofi,
     };
 
     // Saved names of the Settings > Screen Type choices, in menu order (they match ScreenType).
@@ -74,6 +74,7 @@ private:
     void on_button(wxCommandEvent& event);
     void choose_screen_type(int id);
     void toggle_window_option(int id, bool checked);
+    void set_toolbar(bool show, bool save = true);
     void choose_rom_folder();
     void load_or_save_file(int id);
 
@@ -120,6 +121,8 @@ private:
     void start_house_smoke();
     void smoke();
     void smoke_check_input();
+    void smoke_set_toolbar(bool show);
+    void smoke_check_toolbar(bool shown);
     void smoke_report();
 
 #ifdef __WXMSW__
@@ -153,7 +156,8 @@ private:
     int filter_ = 0;                 // Settings > Screen Type: 0 smooth, 1 sharp, 2 crisp, 3 tv
 
     // Window.
-    wxPanel* bar_ = nullptr;         // the button row; hidden in fullscreen
+    wxPanel* bar_ = nullptr;         // the button row; hidden in fullscreen and when show_toolbar_ is off
+    bool show_toolbar_ = true;       // Settings > Show Toolbar (saved as [Display] ShowToolbar)
     wxWrapSizer* row_ = nullptr;     // the buttons; wraps onto more lines when the picture is narrow
     wxPanel* tail_ = nullptr;        // the Ko-fi cup and About, right-aligned when the row fits one line
     wxButton* pause_button_ = nullptr;
@@ -186,6 +190,8 @@ private:
     uint64_t paused_frames_ = 0;
     bool smoke_keyboard_opened_ = false;
     bool parity_ok_ = true;
+    bool toolbar_ok_ = true;         // --smoke: the window followed Show Toolbar off and on
+    bool smoke_toolbar_start_ = true;
 
 #ifdef __WXMSW__
     std::map<int, monsel::MonitorDesc> monitor_items_;

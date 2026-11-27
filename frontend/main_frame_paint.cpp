@@ -77,10 +77,13 @@ int MainFrame::bar_height_for(int width) {
 }
 
 // The window is as wide as the picture: no black bars beside it, whatever the scale. The button row
-// wraps onto as many lines as that width needs, and the window is that much taller.
+// wraps onto as many lines as that width needs, and the window is that much taller. With the row
+// hidden (Settings > Show Toolbar) the sizer skips it and the window is the picture's height.
 void MainFrame::size_window(int scale, bool pal) {
     const wxSize picture = picture_size(scale, pal);
-    bar_->SetMinSize(wxSize(1, bar_height_for(picture.x)));
+    if (bar_->IsShown()) {
+        bar_->SetMinSize(wxSize(1, bar_height_for(picture.x)));
+    }
     GetSizer()->SetItemMinSize(canvas_, picture);
     // wxFrame's client size already excludes its status/menu bars.
     SetClientSize(GetSizer()->ComputeFittingClientSize(this));
@@ -90,7 +93,7 @@ void MainFrame::size_window(int scale, bool pal) {
 // A window resized by hand wraps the button row differently: give the row the height it then needs.
 // The picture keeps its shape in the canvas, so a window of another shape gets bars again.
 void MainFrame::on_size(wxSizeEvent& event) {
-    if (bar_ && !IsFullScreen() && !IsIconized()) {
+    if (bar_ && bar_->IsShown() && !IsFullScreen() && !IsIconized()) {
         const int height = bar_height_for(GetClientSize().x);
         if (height != bar_->GetMinSize().y) {
             bar_->SetMinSize(wxSize(1, height));
@@ -121,8 +124,10 @@ void MainFrame::update_drive_light() {
 void MainFrame::toggle_fullscreen() {
     release();
     ShowFullScreen(!IsFullScreen());
-    bar_->Show(!IsFullScreen());
-    Layout();    // fullscreen is the picture alone
+    // Fullscreen is the picture alone; a window shows the row again only when Show Toolbar is on.
+    // (GTK sizes the window a few ticks later, but the row is shown or hidden here either way.)
+    bar_->Show(show_toolbar_ && !IsFullScreen());
+    Layout();
     if (!IsFullScreen()) {
 #ifdef __WXGTK__
         // GTK restores menu/status widgets asynchronously. Its cached

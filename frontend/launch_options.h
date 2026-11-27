@@ -32,11 +32,13 @@ struct LaunchOptions {
 
     // This run only, nothing saved.
     int screen_type_override = -1;        // --smooth / --sharp / --crisp / --tv: a ScreenType, or -1
+    bool hide_toolbar = false;            // --hide-toolbar: start without the button row, the ini untouched
     int tv_preset_override = -1;          // --tv-preset N: a built-in TV preset, or -1
     std::string tv_user_preset_name;      // --tv-preset NAME: a user preset (tv-presets folder)
     std::optional<TvPreset> tv_user_preset;   // that preset, resolved by prepare_launch
 
     int initial_scale = 3;                // from the ini, [Display] Scale
+    bool show_toolbar = true;             // from the ini, [Display] ShowToolbar
     bool initial_pal = false;             // from the ini, [Video] Standard
 
 #ifdef __WXMSW__

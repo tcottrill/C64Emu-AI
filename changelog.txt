@@ -1,6 +1,8 @@
 ## C64Emu - Windows/Linux frontend, bit-level 1541 and review fixes (2026-11-26)
 
 ### Frontend and platform
+- Settings > Show Toolbar hides the button row (saved as [Display] ShowToolbar); the window then is exactly
+  the picture. Everything on the row is in the menus, with Help > Support me on Ko-fi added
 - The window is exactly as wide as the picture at every scale, with no black bars beside it: the button row
   wraps onto more lines when the picture is narrower than the buttons, and the Ko-fi button is just the cup
 - A disk drive light at the right end of the status bar, like the LED on a 1541: with the low-level drive it

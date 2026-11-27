@@ -194,6 +194,9 @@ void Worker::run(Options options) {
                     state.scale = std::clamp(c.value, 1, 4);
                     set_config_int("Display", "Scale", state.scale);
                     break;
+                case Action::Toolbar:
+                    set_config_int("Display", "ShowToolbar", c.value != 0 ? 1 : 0);
+                    break;
                 case Action::Warp:
                     App_ToggleWarp();
                     break;

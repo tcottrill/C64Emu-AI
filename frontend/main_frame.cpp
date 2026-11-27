@@ -15,6 +15,7 @@ MainFrame::MainFrame(const LaunchOptions& launch, int& exit_code)
     build_menu_bar();
     build_button_row();
     create_canvas();
+    bar_->Show(show_toolbar_);   // before the first size and the first show: no flash, no wrong size
     auto sizer = new wxBoxSizer(wxVERTICAL);
     sizer->Add(bar_, 0, wxEXPAND);
     sizer->Add(canvas_, 1, wxEXPAND);
@@ -59,6 +60,9 @@ MainFrame::~MainFrame() {
 
 // Window behaviour and the TV settings, read before the first paint.
 void MainFrame::load_window_settings() {
+    // [Display] ShowToolbar was read with the other start-up settings (prepare_launch);
+    // --hide-toolbar hides the row for this run only.
+    show_toolbar_ = launch_.show_toolbar && !launch_.hide_toolbar;
     // Window behaviour, kept with the theme in wxConfig (they are not emulator settings).
     pause_inactive_ = wxConfigBase::Get()->ReadBool("pause_when_inactive", true);
     capture_on_click_ = wxConfigBase::Get()->ReadBool("capture_mouse_on_click", false);

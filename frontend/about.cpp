@@ -150,12 +150,14 @@ protected:
 
 wxApp::Appearance savedAppearance() { return appearance(savedTheme()); }
 
+void openKofiPage() { wxLaunchDefaultBrowser(kofiPage); }
+
 wxWindow* makeKofiButton(wxWindow* parent, bool compact)
 {
  auto kofi = new KofiButton(parent, compact);
  kofi->SetToolTip(compact ? "Support me on Ko-fi (opens ko-fi.com/timcottrill in your browser)"
                           : "Support C64Emu on Ko-fi (opens ko-fi.com/timcottrill in your browser)");
- kofi->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { wxLaunchDefaultBrowser(kofiPage); });
+ kofi->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { openKofiPage(); });
  return kofi;
 }
 
