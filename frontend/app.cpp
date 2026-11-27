@@ -560,7 +560,10 @@ public:
     void smoke() {
         ++smoke_ticks_;
         if(smoke_ticks_>3600){std::ofstream report(std::filesystem::u8path(smoke_output+".txt"));report<<"FAIL timeout frames="<<state_.frames<<" ready="<<state_.basic_ready<<" error="<<state_.error<<"\n";result_code=2;Close();return;}
-        if(smoke_stage_==0&&state_.frames>=240&&state_.basic_ready){
+        // Booted: BASIC waits at READY., or a startup program has taken over. The
+        // worker loads a startup program only after BASIC was ready, and a running
+        // program is exactly when the READY. prompt is no longer current.
+        if(smoke_stage_==0&&state_.frames>=240&&(state_.basic_ready||!options.startup.empty())){
             wxKeyEvent key_event(wxEVT_KEY_DOWN);
             key_event.m_keyCode=WXK_NUMPAD_DELETE;parity_ok_&=key_id(key_event)==110;
             key_event.m_keyCode=WXK_ALT;key_event.m_rawFlags=0x01000000;key_event.m_rawCode=0xffea;
