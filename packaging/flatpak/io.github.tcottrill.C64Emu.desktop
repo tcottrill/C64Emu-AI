@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=C64Emu
+Comment=A Commodore 64 emulator for Windows and Linux.
+Exec=c64emu %f
+Icon=io.github.tcottrill.C64Emu
+Terminal=false
+Categories=Game;Emulator;
+Keywords=commodore;c64;emulator;retro;8-bit;
+MimeType=application/x-d64;application/x-g64;
+StartupNotify=true

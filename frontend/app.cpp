@@ -8,10 +8,14 @@
 #include <wx/mstream.h>
 #include <wx/graphics.h>
 #include <wx/dirdlg.h>
+#include <wx/config.h>
 #include <atomic>
 #include <memory>
-#include "c64_icon.h"
+#include "ui.h"
 #include "worker.h"
+#ifdef __WXGTK__
+#include <gtk/gtk.h>
+#endif
 #include "sys_log.h"
 #include "iniFile.h"
 #ifdef __WXMSW__
@@ -30,6 +34,11 @@ enum { Cart=wxID_HIGHEST+1,Eject,Prg,Disk,Reset,Pause,Shot,Pal,Ntsc,Lle,Hle,
        Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp,RomDir };
 Options options;
 std::string smoke_output;
+// --smoke-test (house switch, used by CTest and the package builds): open the real
+// window with a synthetic picture, optionally the About box, optionally save what
+// the window draws to a PNG, then exit. No ROMs, no audio, no settings written.
+bool house_smoke=false, smoke_about=false;
+wxString smoke_screenshot;
 int result_code=0;
 int initial_scale=3;
 bool initial_pal=false;
@@ -141,7 +150,10 @@ class MainFrame final:public wxFrame {
     Worker worker_;
     Snapshot state_;
     wxPanel* canvas_=nullptr;
+    wxPanel* bar_=nullptr;           // the button row; hidden in fullscreen
+    wxButton* pause_button_=nullptr;
     wxTimer timer_{this};
+    wxTimer smoke_timer_;            // --smoke-test: closes the window after a moment
     std::set<int> held_;
     bool closing_=false, manual_pause_=false;
     int modal_=0;                    // depth of open modal dialogs
@@ -165,8 +177,7 @@ class MainFrame final:public wxFrame {
 #endif
 public:
     MainFrame():wxFrame(nullptr,wxID_ANY,"Commodore 64 Emulator") {
-        wxMemoryInputStream icon_stream(c64_icon,sizeof(c64_icon));
-        SetIcons(wxIconBundle(icon_stream,wxBITMAP_TYPE_ICO));
+        SetIcons(appIcons());
         auto bar=new wxMenuBar;
         auto file=new wxMenu;
         file->Append(Cart,"Load &Cart..."); file->Append(Eject,"&Eject Cart");
@@ -201,10 +212,32 @@ public:
         shortcuts[3].Set(wxACCEL_NORMAL,WXK_F11,Warp);
         SetAcceleratorTable(wxAcceleratorTable(4,shortcuts));
         CreateStatusBar();
+        // House layout: one row of plain native buttons for the everyday actions, with
+        // the Ko-fi button and About at the far right. The menu bar keeps the settings.
+        bar_=new wxPanel(this);
+        auto row=new wxBoxSizer(wxHORIZONTAL);
+        auto add=[&](const wxString& label,int id) {
+            auto button=new wxButton(bar_,id,label);
+            row->Add(button,0,(row->GetItemCount()?wxLEFT:0)|wxALIGN_CENTER_VERTICAL,FromDIP(6));
+            return button;
+        };
+        add("Load Disk...",Disk); add("Load PRG...",Prg); add("Load Cart...",Cart);
+        add("Reset",Reset); pause_button_=add("Pause",Pause); add("Screenshot...",Shot); add("Quit",wxID_EXIT);
+        row->AddStretchSpacer();
+        row->Add(makeKofiButton(bar_),0,wxLEFT|wxALIGN_CENTER_VERTICAL,FromDIP(12));
+        add("About",wxID_ABOUT);
+        auto bar_box=new wxBoxSizer(wxVERTICAL); bar_box->Add(row,0,wxALL|wxEXPAND,FromDIP(6)); bar_->SetSizer(bar_box);
+        // A button click is the same command as its menu item. The keyboard goes back
+        // to the C64 afterwards: a focused button would swallow Space and Return.
+        bar_->Bind(wxEVT_BUTTON,[this](wxCommandEvent& e) {
+            if(e.GetId()==Pause) { set_manual_pause(!manual_pause_); }
+            else menu(e);
+            if(!closing_&&!IsBeingDeleted())canvas_->SetFocus();
+        });
         // Emulator keys must bypass dialog navigation (notably Return/Tab).
         canvas_=new wxPanel(this,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxWANTS_CHARS);
         canvas_->SetBackgroundStyle(wxBG_STYLE_PAINT);
-        auto sizer=new wxBoxSizer(wxVERTICAL); sizer->Add(canvas_,1,wxEXPAND); SetSizer(sizer);
+        auto sizer=new wxBoxSizer(wxVERTICAL); sizer->Add(bar_,0,wxEXPAND); sizer->Add(canvas_,1,wxEXPAND); SetSizer(sizer);
         size_window(initial_scale,initial_pal);
 #ifdef __WXMSW__
         center_on(selected_monitor_);
@@ -237,6 +270,7 @@ public:
             if(!present_pending_.exchange(true))CallAfter([this]{present_pending_=false;present();});
         };
         worker_.start(options); timer_.Start(16); Show(); canvas_->SetFocus();
+        if(house_smoke)start_house_smoke();
     }
     ~MainFrame() override { worker_.post({Action::Stop}); worker_.join(); }
     void present() {
@@ -246,10 +280,23 @@ public:
         state_=std::move(latest);
         canvas_->Refresh(false);
     }
+    // The picture size for a scale, in pixels (C64 pixels are not square).
+    static wxSize picture_size(int scale,bool pal) {
+        return wxSize(int(384*(pal?.9375:.75)*scale),(pal?262:246)*scale);
+    }
     void size_window(int scale,bool pal) {
-        const wxSize desired(int(384*(pal?.9375:.75)*scale),(pal?262:246)*scale);
+        // The canvas gets exactly the picture; the button row sets the least width,
+        // so at small scales the picture is centred in a wider canvas (see paint()).
+        GetSizer()->SetItemMinSize(canvas_,picture_size(scale,pal));
         // wxFrame's client size already excludes its status/menu bars.
-        SetClientSize(desired);
+        SetClientSize(GetSizer()->ComputeFittingClientSize(this));
+        Layout();
+    }
+    void set_manual_pause(bool paused) {
+        manual_pause_=paused;
+        GetMenuBar()->Check(Pause,paused);
+        pause_button_->SetLabel(paused?"Resume":"Pause");
+        worker_.post({Action::Pause,paused});
     }
     void update_mouse_clip() {
 #ifdef __WXMSW__
@@ -327,6 +374,7 @@ public:
     }
     void toggle_fullscreen() {
         release();ShowFullScreen(!IsFullScreen());
+        bar_->Show(!IsFullScreen());Layout();    // fullscreen is the picture alone
         if(!IsFullScreen()){
 #ifdef __WXGTK__
             // GTK restores menu/status widgets asynchronously. Its cached
@@ -350,6 +398,12 @@ public:
         if(IsFullScreen()) {
             double aspect=4.0/3.0*(state_.pal?0.9375:0.75)*(state_.pal?1.0:262.0/246.0);
             if(double(w)/h>=aspect){h=int(h*.98);w=int(h*aspect);}else{w=int(w*.98);h=int(w/aspect);}
+        } else {
+            // In a window the picture keeps the shape of its scale steps and is
+            // centred: the button row can make the canvas wider than the picture.
+            const wxSize unit=picture_size(1,state_.pal);
+            const double aspect=double(unit.x)/unit.y;
+            if(double(w)/h>=aspect)w=int(h*aspect+0.5);else h=int(w/aspect+0.5);
         }
         w=std::max(1,w);h=std::max(1,h);
         // Let the platform renderer stretch the native-size bitmap. Resampling
@@ -365,7 +419,47 @@ public:
     }
     void begin_modal(){++modal_;release();worker_.post({Action::Active,0});}
     void end_modal(){if(--modal_>0)return;worker_.post({Action::Active,IsActive()});canvas_->SetFocus();}
-    void show_about(){begin_modal();wxAboutDialogInfo info;info.SetName("C64 Emulator");info.SetVersion("0.3");info.SetCopyright("Copyright (c) 2026");info.SetIcon(GetIcon());wxAboutBox(info,this);end_modal();}
+    void show_about(){begin_modal();showAbout(this);end_modal();}
+    // Saves what a window draws as a PNG (smoke tests), as FreeSnip's saveWindow.
+    static void save_window(wxTopLevelWindow* window,const wxString& path) {
+#ifdef __WXGTK__
+        // Rendering the widget tree also works on Wayland, where the screen cannot be read back.
+        GtkWidget* widget=window->GetHandle();
+        const int w=gtk_widget_get_allocated_width(widget),h=gtk_widget_get_allocated_height(widget);
+        cairo_surface_t* surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,w,h);
+        cairo_t* cr=cairo_create(surface);
+        gtk_widget_draw(widget,cr);
+        cairo_destroy(cr);
+        cairo_surface_write_to_png(surface,path.utf8_str());
+        cairo_surface_destroy(surface);
+#else
+        window->Raise();
+        window->Update();
+        const wxRect area=window->GetScreenRect();
+        wxBitmap bitmap(area.GetSize());
+        {
+            wxMemoryDC memory(bitmap);
+            wxScreenDC screen;
+            memory.Blit(0,0,area.width,area.height,&screen,area.x,area.y);
+        }
+        bitmap.ConvertToImage().SaveFile(path,wxBITMAP_TYPE_PNG);
+#endif
+    }
+    // --smoke-test: the window is up with the synthetic picture; optionally open
+    // About, optionally save the top window as a PNG, then close everything.
+    void start_house_smoke() {
+        if(smoke_about)CallAfter([this]{show_about();});
+        smoke_timer_.Bind(wxEVT_TIMER,[this](wxTimerEvent&) {
+            wxTopLevelWindow* target=this;
+            wxDialog* dialog=nullptr;
+            for(auto* window:wxTopLevelWindows)
+                if(auto* d=wxDynamicCast(window,wxDialog);d&&d->IsShown())target=dialog=d;
+            if(!smoke_screenshot.empty())save_window(target,smoke_screenshot);
+            if(dialog)dialog->EndModal(wxID_OK);
+            Close();
+        });
+        smoke_timer_.StartOnce(smoke_screenshot.empty()?700:1500);
+    }
     void custom_keys() {
         begin_modal(); wxDialog dialog(this,wxID_ANY,"Configure Joystick Keys");
         auto box=new wxBoxSizer(wxVERTICAL);box->Add(new wxStaticText(&dialog,wxID_ANY,"Click a field and press a key to assign it."),0,wxALL,12);
@@ -409,7 +503,7 @@ public:
         if(id>=Arrows&&id<=Numpad){worker_.post({Action::Scheme,id-Arrows});return;}
         switch(id){
         case Reset:worker_.post({Action::Reset});break;case Eject:worker_.post({Action::Eject});break;
-        case Pause:manual_pause_=e.IsChecked();worker_.post({Action::Pause,manual_pause_});break;
+        case Pause:set_manual_pause(e.IsChecked());break;
         case Pal:case Ntsc:worker_.post({Action::Pal,id==Pal});break;
         case Lle:case Hle:worker_.post({Action::Drive,id==Lle});break;
         case Port1:case Port2:worker_.post({Action::Port,id==Port1?1:2});break;
@@ -434,6 +528,7 @@ public:
         // box, or re-enter the smoke sequence, while a dialog is up.
         if(modal_)return;
         if(!smoke_output.empty()){smoke();return;}
+        if(house_smoke)return;               // runs without ROMs: no error boxes
         if(!state_.error.empty()&&shown_error_!=state_.error_revision){shown_error_=state_.error_revision;begin_modal();wxMessageBox(wxString::FromUTF8(state_.error),"C64 Emulator",wxOK|wxICON_ERROR,this);end_modal();}
         if(!state_.notice.empty()&&shown_notice_!=state_.notice_revision){shown_notice_=state_.notice_revision;begin_modal();wxMessageBox(wxString::FromUTF8(state_.notice),"C64 Emulator",wxOK|wxICON_INFORMATION,this);end_modal();}
     }
@@ -470,7 +565,8 @@ public:
             const int expected_width=int(384*(state_.pal?.9375:.75)*2);
             const int expected_height=(state_.pal?262:246)*2;
             bool ok=parity_ok_&&state_.frames==paused_frames_&&state_.loaded&&state_.frame&&state_.error.empty()
-                &&!IsFullScreen()&&canvas_->GetClientSize()==wxSize(expected_width,expected_height);
+                // The picture height is exact; the button row may make the canvas wider.
+                &&!IsFullScreen()&&canvas_->GetClientSize().y==expected_height&&canvas_->GetClientSize().x>=expected_width;
             if(state_.frame)ok=image_of(*state_.frame,state_.pal).SaveFile(wxString::FromUTF8(smoke_output+".png"),wxBITMAP_TYPE_PNG)&&ok;
             std::ofstream report(std::filesystem::u8path(smoke_output+".txt"));report<<(ok?"PASS":"FAIL")<<" frames="<<state_.frames<<" paused_resize_fullscreen=1 parity="<<parity_ok_<<" canvas="<<canvas_->GetClientSize().x<<"x"<<canvas_->GetClientSize().y<<"\n";
             result_code=ok?0:1;Close();Close();smoke_stage_=4;
@@ -480,7 +576,16 @@ public:
 class App final:public wxApp {
 public:
     bool OnInit() override {
-        wxInitAllImageHandlers();SetAppName("C64Emu");
+#ifdef __WXGTK__
+        // The Wayland app_id / X11 class must match the .desktop file for the taskbar icon.
+        g_set_prgname(appId);
+#endif
+        wxInitAllImageHandlers();SetAppName("C64Emu");SetVendorName("tcottrill");
+        // The theme chosen in About lives in wxConfig (registry on Windows, a file on
+        // Linux). The emulator's own settings stay in c64Emu.ini, shared with the
+        // original Win32 frontend.
+        wxConfigBase::Set(new wxConfig("C64Emu","tcottrill"));
+        SetAppearance(savedAppearance());   // before the first window (Windows applies it only then)
         // Linux: settings go under ~/.local/share and ~/.config (XDG), not a dot folder in $HOME.
         wxStandardPaths::Get().SetFileLayout(wxStandardPaths::FileLayout_XDG);
         wxString data=wxFileName(wxStandardPaths::Get().GetExecutablePath()).GetPath();
@@ -492,14 +597,21 @@ public:
             else if(arg=="--monitor"||arg=="-monitor"){wxString value=wxString::FromUTF8(next());long number=0;if(!value.ToLong(&number)||number<1||number>32767){wxMessageBox("Monitor must be a positive number.","C64 Emulator");return false;}monitor_override=int(number);monitor_id_override.clear();}
             else if(arg=="--monitor-id"||arg=="-monitorid")monitor_id_override=next();
 #endif
+            else if(arg=="--smoke-test")house_smoke=true;else if(arg=="--about")smoke_about=true;else if(arg=="--screenshot")smoke_screenshot=wxString::FromUTF8(next());
             else if(arg=="--smoke")smoke_output=next();else if(arg=="--silent")options.silent=true;else if(arg=="-cycle"||arg=="/cycle"||arg=="--cycle")options.cycle=true;
-            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [FILE]","C64Emu");return false;}
+            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [FILE]\n\nTesting: --smoke-test [--about] [--screenshot PNG]","C64Emu");return false;}
             else if(arg.StartsWith("-")){wxMessageBox("Unknown option: "+arg+"\nRun with --help for the list of options.","C64 Emulator",wxOK|wxICON_ERROR);return false;}
             else options.startup=arg.ToUTF8().data();}
         if(!options.startup.empty())options.startup=std::filesystem::absolute(std::filesystem::u8path(options.startup)).u8string();
         options.roms=std::filesystem::absolute(std::filesystem::u8path(options.roms)).u8string()+"/";
         if(!options.config.empty())options.config=std::filesystem::absolute(std::filesystem::u8path(options.config)).u8string();
         if(!smoke_output.empty())smoke_output=std::filesystem::absolute(std::filesystem::u8path(smoke_output)).u8string();
+        if(house_smoke) {
+            // Nothing of the user's is read or written: no audio, a scratch data folder.
+            options.silent=true;options.roms_explicit=true;
+            if(!smoke_screenshot.empty()){wxFileName shot(smoke_screenshot);shot.MakeAbsolute();smoke_screenshot=shot.GetFullPath();}
+            if(explicit_data.empty())explicit_data=std::string((wxStandardPaths::Get().GetTempDir()+"/c64emu-smoke-test").ToUTF8());
+        }
         if(!explicit_data.empty())data=wxString::FromUTF8(explicit_data);
         else if(!wxFileExists(data+"/c64Emu.ini"))data=wxStandardPaths::Get().GetUserDataDir();
         if(!wxFileName::Mkdir(data,wxS_DIR_DEFAULT,wxPATH_MKDIR_FULL)&&!wxDirExists(data)){wxMessageBox("Cannot create the data folder:\n"+data,"C64 Emulator",wxOK|wxICON_ERROR);return false;}

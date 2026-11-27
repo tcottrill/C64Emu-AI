@@ -1,6 +1,9 @@
 ## C64Emu - Windows/Linux frontend, bit-level 1541 and review fixes (2026-11-26)
 
 ### Frontend and platform
+- House wxWidgets setup: wxWidgets 3.3.4 as a submodule, static build, button row with Ko-fi and About,
+  theme choice in About, icon pipeline (tools/make-icons.py), build.bat / vs2022.bat, and the four
+  release files (Inno Setup installer, portable zip, AppImage, Flatpak) from tools/build-all.ps1
 - New shared wxWidgets frontend for Windows and Linux, built with CMake (docs/wxwidgets-port.md).
   The original Win32 frontend and Visual Studio project remain; all four configurations build as C++17
 - Startup monitor placement by stable device ID (host/window/monitor_select) in both frontends
@@ -20,6 +23,8 @@
 
 ### CPU / VIC-II / CIA
 - 6510 write cycles are not stalled by BA (the CPU only honors RDY on reads)
+- VIC-II: side border flip-flop decided at fetch time in cycles 17/18 and 56/57 as in VICE, so a
+  CSEL write in the check cycle itself comes too late (opening the side border works as on hardware)
 - VIC-II: sprite collision IRQs follow the VICE read/clear order; the VIC has its own PLA view
   (Ultimax ROMH, character ROM hidden); reset releases the IRQ line; $D013/$D014 are read-only
 - CIA: serial shift register (SDR, CNT, SP) with the 6526 timing pipeline; CNT-clocked timers

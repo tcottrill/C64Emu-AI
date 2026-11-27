@@ -4,21 +4,30 @@ The CMake `c64emu` target builds the same wxWidgets application on Windows and L
 
 ## Build
 
-Requires CMake 3.24+, C++17, wxWidgets 3.2+ core/base, and threads. Linux additionally requires ALSA development files; a source wx build needs GTK3 development files. Windows uses the Windows SDK's XAudio2/XInput/WinMM.
+Requires CMake 3.24+ and C++17. wxWidgets 3.3.4 is a git submodule in `vendor/wxWidgets` and is linked statically (static CRT on Windows, so the exe needs no redistributables). Get it with `git submodule update --init --recursive`, or clone with `--recursive`. Linux additionally requires GTK 3 and ALSA development files. Windows uses the Windows SDK's XAudio2/XInput/WinMM.
 
-Use an installed wxWidgets development package, or explicitly supply its source tree:
+The build scripts have the same names as in the other house wxWidgets apps:
 
-```
-cmake -S . -B build/windows -DC64_WX_SOURCE=C:/path/to/wxWidgets
-cmake --build build/windows --config Release
-ctest --test-dir build/windows -C Release --output-on-failure
+| Script | Result |
+| --- | --- |
+| `build.bat` (`tools/build-windows.ps1`) | Ninja Release build, `dist/c64emu.exe`, then the tests |
+| `vs2022.bat` (`tools/make-vs2022.ps1 -Open`) | `build/vs2022/C64Emu.sln` for Visual Studio 2022 |
+| `tools/build-linux.sh` | `dist/linux/c64emu`, then the tests when a display is available |
+| `tools/build-all.ps1` | everything below, from Windows (Linux through WSL; `-SkipLinux` for Windows only) |
 
-cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DC64_WX_SOURCE=/path/to/wxWidgets
-cmake --build build/linux -j4
-ctest --test-dir build/linux --output-on-failure
-```
+`tools/build-all.ps1` leaves the four release files and `SHA256SUMS.txt` in `dist/release/`:
+the Inno Setup installer, the portable zip, the AppImage and the Flatpak. See
+[linux-build.md](linux-build.md) for the Linux packages.
 
-Omit `C64_WX_SOURCE` to use an installed wxWidgets package. Verification used the locally available wxWidgets 3.3.4 source. No dependency is downloaded implicitly, and no sibling checkout is needed at runtime.
+`-DC64_BUILD_GUI=OFF` builds only the emulator libraries and their tests, without wxWidgets.
+The version is written once, in `project(C64Emu VERSION ...)` in `CMakeLists.txt`.
+
+`c64emu --smoke-test [--about] [--screenshot FILE.png]` opens the real window with a synthetic
+picture, without ROMs, audio or the user's settings, optionally opens About, optionally saves
+what the window draws, and exits. CTest runs it as `smoke_test`.
+
+The app icon comes from `packaging/icons/c64emu.png`; `tools/make-icons.py` (needs Pillow)
+writes the Windows `.ico` and the Linux icon sizes from it. Run it again when the artwork changes.
 
 ## Run and data
 

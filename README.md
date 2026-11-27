@@ -2,7 +2,20 @@
 
 A Commodore 64 emulator with a shared wxWidgets GUI for Windows and Linux, full VIC-II video, SID audio synthesis, CIA timer/keyboard emulation, and 1541 disk drive support.
 
-The shared frontend is built with CMake. See [Windows/Linux build, run and verification instructions](docs/wxwidgets-port.md). The original Windows project remains available during migration; historical instructions below describe that frontend.
+The program is built with CMake and wxWidgets: run `build.bat` on Windows or `tools/build-linux.sh` on Linux. See [build, run and verification instructions](docs/wxwidgets-port.md) and [Linux packages](docs/linux-build.md). The original Win32 frontend and Visual Studio project (`C64_emulator.sln`) remain available; the "Building" section below describes that one.
+
+## Releases
+
+Each release has four downloads, all built by `tools/build-all.ps1`:
+
+| File | For |
+| --- | --- |
+| `C64Emu-<version>-windows-x64-setup.exe` | Windows installer: per user, no administrator rights |
+| `C64Emu-<version>-windows-x64-portable.zip` | Windows, run from any folder |
+| `C64Emu-<version>-linux-x86_64.AppImage` | Ubuntu 22.04 and newer, SteamOS |
+| `C64Emu-<version>-linux-x86_64.flatpak` | Linux with Flatpak |
+
+The C64 ROM files are not included. Start the program and choose their folder with File > Set ROM Folder (see "Required ROM Files").
 
 ## AI-Generated Project
 

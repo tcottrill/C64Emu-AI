@@ -331,6 +331,68 @@ static void test_invalid_mode_black() {
     CHECK_EQ(r.vic->read(VIC_II::SDCOL), 0x01);
 }
 
+static void test_side_border() {
+    // Border red, background blue, blank screen. X is in sprite coordinates.
+    const uint32_t BORDER = C64_PALETTE[2], PAPER = C64_PALETTE[6];
+    const int line = 100;
+    for (bool pal : {true, false}) {
+        auto setup = [&](Rig& r, uint8_t cr2) {
+            r.vic->write(VIC_II::EC, 2);
+            r.vic->write(VIC_II::B0C, 6);
+            r.vic->write(VIC_II::CR2, cr2);
+            r.run_to_frame_end();
+        };
+        auto px = [&](Rig& r, int x, int l) { return r.vic->frame_buffer[(l - 20) * C64_SCREEN_WIDTH + (x + 8)]; };
+
+        // Static edges: 40 columns X=24..343, 38 columns X=31..334.
+        {
+            Rig r(pal); setup(r, 0x08); r.run_to_frame_end();
+            CHECK(px(r, 23, line) == BORDER);  CHECK(px(r, 24, line) == PAPER);
+            CHECK(px(r, 343, line) == PAPER);  CHECK(px(r, 344, line) == BORDER);
+        }
+        {
+            Rig r(pal); setup(r, 0x00); r.run_to_frame_end();
+            CHECK(px(r, 30, line) == BORDER);  CHECK(px(r, 31, line) == PAPER);
+            CHECK(px(r, 334, line) == PAPER);  CHECK(px(r, 335, line) == BORDER);
+        }
+        // Opening the right border: CSEL 1->0 written in cycle 56 comes after
+        // the 38-column check of that cycle and before the 40-column check of
+        // cycle 57, so neither closes the border (VICE check_hborder).
+        {
+            Rig r(pal); setup(r, 0x08);
+            r.run_to(line, 56); r.vic->write(VIC_II::CR2, 0x00);
+            r.run_to(line, 58); r.vic->write(VIC_II::CR2, 0x08);
+            r.run_to_frame_end();
+            CHECK(px(r, 343, line) == PAPER);
+            CHECK(px(r, 344, line) == PAPER);
+            CHECK(px(r, 360, line) == PAPER);
+            CHECK(px(r, 10, line + 1) == PAPER);     // still open at the start of the next line
+            CHECK(px(r, 344, line + 1) == BORDER);   // and closed again by that line's check
+        }
+        // One cycle later is too late: the check of cycle 57 has already seen
+        // CSEL=1 when the CPU writes in cycle 57, and the border closes.
+        {
+            Rig r(pal); setup(r, 0x08);
+            r.run_to(line, 57); r.vic->write(VIC_II::CR2, 0x00);
+            r.run_to(line, 59); r.vic->write(VIC_II::CR2, 0x08);
+            r.run_to_frame_end();
+            CHECK(px(r, 343, line) == PAPER);
+            CHECK(px(r, 344, line) == BORDER);
+            CHECK(px(r, 360, line) == BORDER);
+        }
+        // Left side: a CSEL 1->0 write in cycle 17 is also too late for that
+        // cycle's check, so the border still opens at X=24.
+        {
+            Rig r(pal); setup(r, 0x08);
+            r.run_to(line, 17); r.vic->write(VIC_II::CR2, 0x00);
+            r.run_to(line, 20); r.vic->write(VIC_II::CR2, 0x08);
+            r.run_to_frame_end();
+            CHECK(px(r, 23, line) == BORDER);
+            CHECK(px(r, 24, line) == PAPER);
+        }
+    }
+}
+
 static void test_gfx_alignment() {
     // First char cell all set, yellow on blue: X=24..31 on line 51; XSCROLL moves it.
     Rig r(true);
@@ -448,6 +510,7 @@ static void run_all() {
     test_collision_irq_read_order();
     test_sprite_x_wrap();
     test_invalid_mode_black();
+    test_side_border();
     test_frame_length();
     test_badline_ba();
     test_den_off_no_badlines();

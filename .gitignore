@@ -35,3 +35,6 @@ x64/Release/games/
 *.user
 /build/
 /test-output/
+
+# House wx build: program and release outputs (releases go on the GitHub Releases page)
+/dist/

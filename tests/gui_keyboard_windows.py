@@ -59,15 +59,19 @@ def windows(parent=None):
 
 
 def border(hwnd):
+    # The picture is centred in the canvas (the button row can make the canvas
+    # wider than the picture), so sample the C64 border at the top centre.
+    rect = w.RECT()
+    u.GetClientRect(hwnd, c.byref(rect))
     dc = u.GetDC(hwnd)
     memory = g.CreateCompatibleDC(dc)
-    bitmap = g.CreateCompatibleBitmap(dc, 16, 16)
+    bitmap = g.CreateCompatibleBitmap(dc, rect.right, 16)
     previous = g.SelectObject(memory, bitmap)
     try:
         # Request a client paint rather than sampling desktop pixels, which
         # can be occluded by another application during an automated test.
         assert u.PrintWindow(hwnd, memory, 1), "Canvas capture failed"
-        return g.GetPixel(memory, 10, 10)
+        return g.GetPixel(memory, rect.right // 2, 10)
     finally:
         g.SelectObject(memory, previous)
         g.DeleteObject(bitmap)

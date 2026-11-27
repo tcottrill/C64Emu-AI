@@ -138,6 +138,7 @@ void VIC_II::reset() {
 
 	// Scanline 0 is in the VBLANK/Border area, so the frame must start with border enabled.
 	main_border_ff = true;
+	border_state = true;
 	vertical_border_ff = true;
 	set_vborder = true;
 
@@ -355,6 +356,10 @@ bool VIC_II::execute_cycle()
 		g_data = 0;
 	}
 	fetch_sprites_phi1(ci);
+
+	// Border flip-flops are decided here, at fetch time, from the registers as
+	// they stand before this cycle's CPU access; draw_pixel() then applies them.
+	check_border_horizontal();
 
 	const bool can_sprite_sprite_irq = regs[SSCOL] == 0;
 	const bool can_sprite_data_irq = regs[SDCOL] == 0;
@@ -731,12 +736,13 @@ void VIC_II::draw_pixel()
 	const int y = raster_y - y_output_offset_pixels;
 	const bool y_visible = (y >= 0 && y < C64_SCREEN_HEIGHT);
 
-	// Border unit comparison values (Bauer 3.9)
+	// Border output (VICE draw_border8). main_border_ff was decided for this
+	// cycle in check_border_horizontal(); border_state is what the previous
+	// cycle left. A change reaches the picture at the start of the next eight
+	// pixels with CSEL=1 (X=24 / X=344) and one pixel earlier with CSEL=0
+	// (X=31 / X=335). CSEL is read as it stands now, at draw time.
 	const bool csel = (regs[CR2] & 0x08) != 0;
-	const bool rsel = (regs[CR1] & 0x08) != 0;
-	const int left_x  = csel ? 24 : 31;
-	const int right_x = csel ? 344 : 335;
-	const int bot_y   = rsel ? 251 : 247;
+	const int border_switch_pixel = csel ? 8 : 7;
 
 	const bool vis_en = (dflags & CF_FETCH_C) != 0;
 	const uint8_t dma_cycle_0 = (dflags & CF_SPR_PTR)  ? (uint8_t)(1 << draw_ci.spr) : 0;
@@ -875,15 +881,10 @@ void VIC_II::draw_pixel()
 		}
 
 		// ---------------------------------------------------------------------
-		// 3) Border unit (rules 1, 4, 5, 6: exact comparisons)
+		// 3) Border unit
 		// ---------------------------------------------------------------------
 		const int beam_x = beam_x0 + p;
-		if (beam_x == right_x) main_border_ff = true;
-		if (beam_x == left_x) {
-			if (raster_y == bot_y) set_vborder = true;
-			vertical_border_ff = set_vborder;
-			if (!vertical_border_ff) main_border_ff = false;
-		}
+		const bool border = (p < border_switch_pixel) ? border_state : main_border_ff;
 
 		// ---------------------------------------------------------------------
 		// 4) Output
@@ -896,7 +897,7 @@ void VIC_II::draw_pixel()
 		// the values from before it.
 		const uint8_t* cr = (p == 0) ? color_prev : &regs[EC];
 		uint8_t color;
-		if (main_border_ff) {
+		if (border) {
 			color = cr[0];
 		}
 		else if (top_sprite >= 0 && !(gfx_is_fg && (spr_pri_bits & (1 << top_sprite)))) {
@@ -925,6 +926,7 @@ void VIC_II::draw_pixel()
 	// ---------------------------------------------------------------------
 	// End of cycle: advance the pipes
 	// ---------------------------------------------------------------------
+	border_state = main_border_ff;
 	for (int s = 0; s < 8; ++s) sprite_x_pipe[s] = sprites[s].x;
 	std::memcpy(color_prev, &regs[EC], sizeof(color_prev));
 
@@ -953,7 +955,7 @@ void VIC_II::draw_pixel()
 // Vertical border, as VICE does it: the comparisons run every cycle against the
 // current raster line. The top match (with DEN) opens the border at once; the
 // bottom match only arms set_vborder, which takes effect at the next line start
-// or at the left border comparison in draw_pixel(). Exact matches only, so RSEL
+// or at the left border check in check_border_horizontal(). Exact matches only, so RSEL
 // changes that skip a comparison line leave the flip-flop alone (open border).
 void VIC_II::check_border_vertical() {
 	const bool rsel = (regs[CR1] & 0x08) != 0; // 0=24 rows, 1=25 rows
@@ -962,4 +964,21 @@ void VIC_II::check_border_vertical() {
 	if (raster_y == (rsel ? 51 : 55) && den) { vertical_border_ff = false; set_vborder = false; }
 	if (raster_y == (rsel ? 251 : 247))      set_vborder = true;
 	if (cycle == 1)                          vertical_border_ff = set_vborder;
+}
+
+// Horizontal border, as VICE check_hborder does it: the left check runs in
+// cycle 17 (CSEL=1) or 18 (CSEL=0), the right check in cycle 57 (CSEL=1) or 56
+// (CSEL=0), on every chip model. CSEL is sampled in that cycle, before the
+// CPU's access, so a $D016 write in the check cycle itself comes too late for
+// it. That is what lets software open the side border by switching CSEL.
+void VIC_II::check_border_horizontal() {
+	const bool csel = (regs[CR2] & 0x08) != 0;
+	const bool rsel = (regs[CR1] & 0x08) != 0;
+
+	if (cycle == (csel ? 17 : 18)) {
+		if (raster_y == (rsel ? 251 : 247)) set_vborder = true;
+		vertical_border_ff = set_vborder;
+		if (!vertical_border_ff) main_border_ff = false;
+	}
+	if (cycle == (csel ? 57 : 56)) main_border_ff = true;
 }

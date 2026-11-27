@@ -199,6 +199,8 @@ private:
 
     // Border Unit
     bool main_border_ff;        // Main Border Flip-Flop
+    bool border_state;          // Border level the draw step carries from the previous cycle
+    void check_border_horizontal();
     bool vertical_border_ff;    // Vertical Border Flip-Flop
     bool set_vborder;           // Bottom comparison matched: vertical border closes at the next check
 
