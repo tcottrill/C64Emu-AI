@@ -42,7 +42,6 @@ else()
   target_link_libraries(c64_audio PUBLIC ALSA::ALSA)
 endif()
 add_library(c64_host c64_emu.cpp c64_keymap.cpp iniFile.cpp frontend/worker.cpp frontend/file_kind.cpp)
-target_compile_definitions(c64_host PUBLIC C64_WX)
 target_link_libraries(c64_host PUBLIC c64_core c64_audio)
 
 # ---------------------------------------------------------------------------

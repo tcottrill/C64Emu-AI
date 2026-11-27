@@ -1,6 +1,6 @@
 # Shared Windows/Linux GUI
 
-The CMake `c64emu` target builds the same wxWidgets application on Windows and Linux. The original Visual Studio project and Win32 frontend remain available as a migration reference; the user's pre-existing project-file edits are preserved.
+The CMake `c64emu` target builds the same wxWidgets application on Windows and Linux.
 
 ## Build
 
@@ -78,7 +78,7 @@ Hardware gamepad/disconnect/rumble, audible output, native Linux GPU/Wayland beh
 
 ## Windows monitor selection
 
-All Windows GUI builds include the supplied `host/window/monitor_select.cpp` module: both CMake/wxWidgets and the legacy Visual Studio project, without configuration exclusions. The project `AGENTS.md` makes this a requirement for future Windows GUI targets too. The supplied implementation is copied unchanged; it has no runtime dependency on its source checkout.
+All Windows GUI builds include the supplied `host/window/monitor_select.cpp` module in every configuration. The project `AGENTS.md` makes this a requirement for future Windows GUI targets too. The supplied implementation is copied unchanged; it has no runtime dependency on its source checkout.
 
 The default is monitor 1, the OS primary. Other monitors are numbered by physical desktop position, not unstable enumeration order. **Settings → Startup Monitor** moves the wx window and saves the chosen monitor's stable device ID and fallback number. A fullscreen window remains fullscreen on the selected monitor. If the monitor is disconnected, selection falls back to the configured number, then primary.
 
@@ -107,11 +107,11 @@ Mode=symbolic
 Bindings=27:64,112:5
 ```
 
-`Bindings` lists only the changed keys as `virtual-key:action` pairs (action 0 none, 1..64 a C64 key, 101..164 the same with SHIFT, 200 RESTORE); malformed pairs are ignored. The legacy Win32 frontend has no dialog but reads the same settings. `--smoke-test --keyboard-dialog` opens the dialog for a screenshot.
+`Bindings` lists only the changed keys as `virtual-key:action` pairs (action 0 none, 1..64 a C64 key, 101..164 the same with SHIFT, 200 RESTORE); malformed pairs are ignored. `--smoke-test --keyboard-dialog` opens the dialog for a screenshot.
 
 ## Follow-up GUI parity audit
 
-Compared `WindowCode.cpp`, `C64Emu.rc`, Raw Input handling and file-dialog paths against the shared frontend. The following omissions were found and restored:
+Compared the original Win32 frontend (window code, resources, Raw Input handling and file-dialog paths, since removed) against the shared frontend. The following omissions were found and restored:
 
 | Original behavior | Restoration |
 |---|---|
@@ -128,7 +128,7 @@ Compared `WindowCode.cpp`, `C64Emu.rc`, Raw Input handling and file-dialog paths
 
 All original menu actions, keyboard-to-C64 mapping, F12 RESTORE, F11 warp, video crop/aspect formulas, HLE/LLE selection, joystick presets, reset/eject and INI defaults remain represented. The added status bar, pause/screenshot actions, CLI loading and worker-thread architecture are intentional additions. This audit does not claim physical controller, hotplug/DPI or audible-output verification.
 
-Follow-up evidence: Windows CTest 10/10 (including monitor selection and device-ID persistence); Linux CTest 9/9; legacy Visual Studio Release/x64 build succeeds (16 existing reSID conversion warnings). GUI boot/startup workflows pass on both attached Windows monitors and under Xvfb/Openbox/X11. Checks include selected-monitor placement, right-click confinement/title, native F10 release, custom-key identities, modal cancellation, scale change while fullscreen, exact 576x492 NTSC drawable after fullscreen exit, paused frame invariance and double close. Reports are in `test-output/parity-primary`, `parity-secondary`, and `parity-linux-x11`.
+Follow-up evidence: Windows CTest 10/10 (including monitor selection and device-ID persistence); Linux CTest 9/9. GUI boot/startup workflows pass on both attached Windows monitors and under Xvfb/Openbox/X11. Checks include selected-monitor placement, right-click confinement/title, native F10 release, custom-key identities, modal cancellation, scale change while fullscreen, exact 576x492 NTSC drawable after fullscreen exit, paused frame invariance and double close. Reports are in `test-output/parity-primary`, `parity-secondary`, and `parity-linux-x11`.
 
 Earlier mixed Xvfb/WSLg-Wayland runs failed the stronger fullscreen geometry assertion. The corrected harness explicitly targets X11; native Wayland fullscreen geometry is not certified by these results.
 

@@ -10,8 +10,6 @@
 *.recipe
 *.log
 C64Emu/
-x64/Debug/
-Win32/
 .vs/
 
 # Test executables (sources and run_tests.bat are tracked)

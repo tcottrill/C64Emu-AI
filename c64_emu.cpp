@@ -3,14 +3,8 @@
 #include "c64_emu.h"
 #include "sys_log.h"
 #include "c64_keymap.h"
-#ifdef C64_WX
 #include "host/keys.h"
 #include "host/audio/mixer.h"
-#else
-#include "rawinput.h"
-#include "mixer.h"
-#include "FrameLimiter.h"
-#endif
 #include "iniFile.h"
 #include <string>
 #include <thread>
@@ -135,9 +129,7 @@ static void ReinitAudioForVideoStandard()
 	// gives 48000). The stream buffer is sized from the granted rate, so the
 	// core has to generate samples at that rate too.
 	g_audio_rate = AUDIO_SAMPLE_RATE;
-#ifdef C64_WX
 	if (mixer_get_output_rate() > 0) g_audio_rate = mixer_get_output_rate();
-#endif
 	if (g_c64) g_c64->bus.init_audio(g_audio_rate, g_video_fps);
 
 	// 4. Start new stream
@@ -219,12 +211,6 @@ void App_SetVideoStandard(bool pal)
 
 	// Audio depends on FPS
 	ReinitAudioForVideoStandard();
-
-	// Frame limiter depends on FPS
-#ifndef C64_WX
-	FrameLimiter::Shutdown();
-	FrameLimiter::Init((double)g_video_fps);
-#endif
 }
 
 bool App_IsPAL() { return g_video_is_pal; }
@@ -571,13 +557,7 @@ bool App_Init() {
 	// first, its register writes reach the VIC early); "-cycle" forces it on.
 	{
 		bool cycle_accurate = get_config_int("CPU", "CycleAccurate", 1) != 0;
-#ifndef C64_WX
-		std::wstring cl = GetCommandLineW();
-		if (cl.find(L"-cycle") != std::wstring::npos || cl.find(L"/cycle") != std::wstring::npos)
-			cycle_accurate = true;
-#else
         if (force_cycle) cycle_accurate = true;
-#endif
 		g_c64->set_cpu_cycle_accurate(cycle_accurate);
 		LOG_INFO("CPU cycle-accurate mode: %s", cycle_accurate ? "ON" : "off");
 	}
@@ -633,7 +613,7 @@ bool App_Init() {
 // --- Warp / fast-forward -----------------------------------------------------
 // The standard 1541 is ~400 bytes/sec, so a disk load takes tens of seconds in
 // real time. "Warp" runs extra emulation frames per displayed frame: the display
-// still refreshes at 50/60fps (FrameLimiter unchanged) but emulation races ahead.
+// still refreshes at 50/60fps but emulation races ahead.
 static bool g_warp_on_disk = true;    // auto-warp while the LLE drive is loading
 static bool g_warp_hold    = false;   // manual warp (toggled by hotkey/menu)
 static const int WARP_MULTIPLIER = 32; // ~32x while active (a 45s load -> ~1.5s)
@@ -701,109 +681,6 @@ void App_Reset() {
 // =============================================================================
 // FILE IO WRAPPERS
 // =============================================================================
-
-#ifndef C64_WX
-void App_LoadRomDialog(HWND hWnd)
-{
-	WCHAR szFile[MAX_PATH] = {};
-	WCHAR szCurrentDir[MAX_PATH] = {};
-	GetCurrentDirectory(MAX_PATH, szCurrentDir);
-
-	OPENFILENAME ofn = {};
-	ofn.lStructSize = sizeof(OPENFILENAME);
-	ofn.hwndOwner = hWnd;
-	ofn.lpstrFile = szFile;
-	ofn.nMaxFile = MAX_PATH;
-	ofn.lpstrFilter = L"C64 Cartridge (*.crt;*.bin)\0*.crt;*.bin\0All Files\0*.*\0";
-	ofn.nFilterIndex = 1;
-	ofn.lpstrInitialDir = szCurrentDir;
-	ofn.lpstrTitle = L"Load Cartridge ROM";
-	ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
-
-	if (GetOpenFileName(&ofn))
-	{
-		char narrowPath[MAX_PATH];
-		WideCharToMultiByte(CP_UTF8, 0, ofn.lpstrFile, -1, narrowPath, MAX_PATH, nullptr, nullptr);
-
-		if (g_c64) {
-			if (g_c64->load_cartridge(narrowPath)) {
-				g_c64->reset();
-				LOG_INFO("Cartridge loaded: %s", narrowPath);
-			}
-			else {
-				MessageBox(hWnd, L"Failed to load cartridge ROM", L"Error", MB_OK | MB_ICONERROR);
-			}
-		}
-	}
-	SetCurrentDirectory(szCurrentDir);
-}
-
-void App_LoadPRGDialog(HWND hWnd)
-{
-	WCHAR szFile[MAX_PATH] = {};
-	WCHAR szCurrentDir[MAX_PATH] = {};
-	GetCurrentDirectory(MAX_PATH, szCurrentDir);
-
-	OPENFILENAME ofn = {};
-	ofn.lStructSize = sizeof(OPENFILENAME);
-	ofn.hwndOwner = hWnd;
-	ofn.lpstrFile = szFile;
-	ofn.nMaxFile = MAX_PATH;
-	ofn.lpstrFilter = L"C64 Program (*.prg)\0*.prg\0All Files\0*.*\0";
-	ofn.nFilterIndex = 1;
-	ofn.lpstrInitialDir = szCurrentDir;
-	ofn.lpstrTitle = L"Load PRG File";
-	ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
-
-	if (GetOpenFileName(&ofn))
-	{
-		char narrowPath[MAX_PATH];
-		WideCharToMultiByte(CP_UTF8, 0, ofn.lpstrFile, -1, narrowPath, MAX_PATH, nullptr, nullptr);
-
-		if (g_c64 && g_c64->load_prg(narrowPath, true)) {
-			MessageBox(hWnd, L"PRG loaded. Type RUN and press ENTER.", L"PRG Loaded", MB_OK);
-		}
-		else {
-			MessageBox(hWnd, L"Failed to load PRG file", L"Error", MB_OK | MB_ICONERROR);
-		}
-	}
-	SetCurrentDirectory(szCurrentDir);
-}
-
-void App_LoadDiskDialog(HWND hWnd)
-{
-	WCHAR szFile[MAX_PATH] = {};
-	WCHAR szCurrentDir[MAX_PATH] = {};
-	GetCurrentDirectory(MAX_PATH, szCurrentDir);
-
-	OPENFILENAME ofn = {};
-	ofn.lStructSize = sizeof(OPENFILENAME);
-	ofn.hwndOwner = hWnd;
-	ofn.lpstrFile = szFile;
-	ofn.nMaxFile = MAX_PATH;
-	ofn.lpstrFilter = L"Disk Images (*.d64;*.g64)\0*.d64;*.g64\0D64 Sector Image (*.d64)\0*.d64\0G64 Raw-GCR Image (*.g64)\0*.g64\0All Files\0*.*\0";
-	ofn.nFilterIndex = 1;
-	ofn.lpstrInitialDir = szCurrentDir;
-	ofn.lpstrTitle = L"Load Disk Image (.d64 / .g64)";
-	ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
-
-	if (GetOpenFileName(&ofn))
-	{
-		char narrowPath[MAX_PATH];
-		WideCharToMultiByte(CP_UTF8, 0, ofn.lpstrFile, -1, narrowPath, MAX_PATH, nullptr, nullptr);
-
-		if (g_c64 && g_c64->mount_d64(narrowPath)) {
-			g_mounted_disk = narrowPath;   // remember for drive-mode re-mount
-			MessageBox(hWnd, L"Disk mounted. Use LOAD\"$\",8 to list.", L"Disk Loaded", MB_OK);
-		}
-		else {
-			MessageBox(hWnd, L"Failed to load disk image", L"Error", MB_OK | MB_ICONERROR);
-		}
-	}
-	SetCurrentDirectory(szCurrentDir);
-}
-
-#endif
 
 bool App_LoadRom(const std::string& path) {
     if (!g_c64 || !g_c64->load_cartridge(path)) return false;

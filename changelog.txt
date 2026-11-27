@@ -49,6 +49,8 @@
 - Licensed under the GNU GPL version 3 or later (the binary links reSID and GPL audio code)
 - Tests: worker, disk load, Klaus and 1541 boot tests registered with CTest; a test that cannot
   run for lack of an input file reports as skipped, not passed
+- The original Win32 frontend and its Visual Studio project were removed; the wxWidgets program is
+  the only frontend
 
 ## C64Emu - VIC-II / CIA accuracy update (2026-09-23)
 
