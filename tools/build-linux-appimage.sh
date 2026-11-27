@@ -55,7 +55,7 @@ inroot() {
     bash -euo pipefail -c "$1"
 }
 
-if [ ! -f "$ROOTFS/.deps-v1" ]; then
+if [ ! -f "$ROOTFS/.deps-v2" ]; then
   inroot '
     # apt cannot switch to its _apt user inside a user namespace, and only one uid/gid
     # is mapped there, so package scripts that chown to other groups (e.g. staff) would
@@ -84,13 +84,13 @@ if [ ! -f "$ROOTFS/.deps-v1" ]; then
     apt-get update
     # xvfb and xauth run the smoke test without a display.
     PACKAGES="ca-certificates g++-12 ninja-build pkg-config python3 python3-venv file
-      libgtk-3-dev libpng-dev zlib1g-dev libasound2-dev xvfb xauth"
+      libgtk-3-dev libpng-dev zlib1g-dev libasound2-dev libgl1-mesa-dev libegl1-mesa-dev xvfb xauth"
     apt-get install -y --no-install-recommends $PACKAGES || { settle; apt-get install -y --no-install-recommends $PACKAGES; }
     test -z "$(dpkg --audit)" || { dpkg --audit; exit 1; }
     python3 -m venv /opt/venv
     pip install --no-cache-dir cmake==3.31.6
   '
-  touch "$ROOTFS/.deps-v1"
+  touch "$ROOTFS/.deps-v2"
 fi
 
 inroot '

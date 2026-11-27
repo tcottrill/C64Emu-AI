@@ -117,19 +117,38 @@ foreach(feature LIBPNG ZLIB)
 endforeach()
 # DETECT_SM, UIACTIONSIMULATOR and XTEST would link libSM, libICE and libXtst, which a
 # Wayland-only system may lack. JOYSTICK: controllers go through XInput and evdev.
-foreach(feature WEBVIEW WEBVIEW_EDGE WEBVIEW_IE WEBREQUEST MEDIACTRL HTML XML XRC RICHTEXT STC AUI RIBBON PROPGRID GL SVG ARCHIVE_STREAMS ZIPSTREAM TARSTREAM JOYSTICK SOCKETS PROTOCOL URL PROTOCOL_FTP PROTOCOL_HTTP PROTOCOL_FILE FS_INET FS_ARCHIVE FS_ZIP SECRETSTORE LIBLZMA GIF PCX TGA IFF PNM ARTPROVIDER_TANGO IPC HELP WXHTML_HELP MS_HTML_HELP DETECT_SM UIACTIONSIMULATOR XTEST APPINDICATOR)
+foreach(feature WEBVIEW WEBVIEW_EDGE WEBVIEW_IE WEBREQUEST MEDIACTRL HTML XML XRC RICHTEXT STC AUI RIBBON PROPGRID SVG ARCHIVE_STREAMS ZIPSTREAM TARSTREAM JOYSTICK SOCKETS PROTOCOL URL PROTOCOL_FTP PROTOCOL_HTTP PROTOCOL_FILE FS_INET FS_ARCHIVE FS_ZIP SECRETSTORE LIBLZMA GIF PCX TGA IFF PNM ARTPROVIDER_TANGO IPC HELP WXHTML_HELP MS_HTML_HELP DETECT_SM UIACTIONSIMULATOR XTEST APPINDICATOR)
   set(wxUSE_${feature} OFF CACHE BOOL "" FORCE)
 endforeach()
 if(NOT WIN32)
   set(wxBUILD_TOOLKIT gtk3 CACHE STRING "" FORCE)
+  # The picture is drawn with OpenGL; on Wayland that needs the EGL canvas.
+  set(wxUSE_GLCANVAS_EGL ON CACHE BOOL "" FORCE)
+  set(wxUSE_WAYLAND ON CACHE BOOL "" FORCE)
 endif()
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/wxWidgets/CMakeLists.txt")
   message(FATAL_ERROR "wxWidgets is missing from vendor/wxWidgets. It is a git submodule: run\n"
     "  git submodule update --init --recursive\nor clone with --recursive.")
 endif()
+# The C64 picture is an OpenGL texture drawn through a shader (frontend/gl_view.cpp).
+set(wxUSE_OPENGL ON CACHE BOOL "" FORCE)
+set(wxUSE_GLCANVAS ON CACHE BOOL "" FORCE)
 add_subdirectory(vendor/wxWidgets EXCLUDE_FROM_ALL)
 
-set(sources frontend/app.cpp frontend/about.cpp frontend/image.cpp)
+# GLEW (host/thirdparty/glew, BSD/MIT licensed) loads the OpenGL 3.3 functions.
+# GLEW_NO_GLU: no GLU function is used, and the Freedesktop runtime the Flatpak
+# builds against ships no GL/glu.h, which glew.h includes otherwise.
+find_package(OpenGL REQUIRED)
+add_library(c64_glew STATIC host/thirdparty/glew/glew.c)
+target_compile_definitions(c64_glew PUBLIC GLEW_STATIC GLEW_NO_GLU)
+target_include_directories(c64_glew PUBLIC host/thirdparty/glew)
+target_link_libraries(c64_glew PUBLIC OpenGL::GL)
+if(NOT WIN32)
+  target_compile_definitions(c64_glew PUBLIC GLEW_EGL)
+  target_link_libraries(c64_glew PUBLIC OpenGL::EGL)
+endif()
+
+set(sources frontend/app.cpp frontend/about.cpp frontend/image.cpp frontend/gl_view.cpp)
 # PNGs compiled in as byte arrays: the app icon at 256 px (made by tools/make-icons.py),
 # which appIconImage scales for the window and About box, and the Ko-fi cup logo for the
 # Ko-fi button (the rest of the button is drawn).
@@ -175,7 +194,7 @@ BEGIN
 END
 ")
   add_executable(c64emu WIN32 ${sources} host/window/monitor_select.cpp "${CMAKE_CURRENT_BINARY_DIR}/c64emu.rc")
-  target_link_libraries(c64emu PRIVATE c64_host wx::core wx::base user32 winmm)
+  target_link_libraries(c64emu PRIVATE c64_host c64_glew wx::gl wx::core wx::base user32 winmm)
   # Per-Monitor V2 DPI awareness and common controls v6.
   target_link_options(c64emu PRIVATE /MANIFEST:EMBED "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/app.manifest")
   set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT c64emu)
@@ -184,7 +203,7 @@ else()
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
   add_executable(c64emu ${sources})
-  target_link_libraries(c64emu PRIVATE c64_host wx::core wx::base PkgConfig::GTK3)
+  target_link_libraries(c64emu PRIVATE c64_host c64_glew wx::gl wx::core wx::base PkgConfig::GTK3)
   install(TARGETS c64emu RUNTIME DESTINATION bin)
   install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/packaging/icons/hicolor" DESTINATION share/icons)
 endif()

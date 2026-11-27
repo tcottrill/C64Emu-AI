@@ -19,6 +19,8 @@ The build scripts have the same names as in the other house wxWidgets apps:
 the Inno Setup installer, the portable zip, the AppImage and the Flatpak. See
 [linux-build.md](linux-build.md) for the Linux packages.
 
+The picture is drawn with OpenGL 3.3 (`frontend/gl_view.cpp`, GLEW in `host/thirdparty/glew`): each frame is a texture on one quad, presented with vsync. Settings > Screen Type chooses Smooth, Sharp, Crisp or TV (a composite-monitor look with blurred luma, more blurred chroma and colour fringing); `--smooth`, `--sharp`, `--crisp` and `--tv` pick one for a single run. If the TV shader cannot be built it is disabled and draws as Smooth. Linux needs the OpenGL and EGL development files (Ubuntu: `libgl1-mesa-dev libegl1-mesa-dev`).
+
 `-DC64_BUILD_GUI=OFF` builds only the emulator libraries and their tests, without wxWidgets.
 The version is written once, in `project(C64Emu VERSION ...)` in `CMakeLists.txt`.
 

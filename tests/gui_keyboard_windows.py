@@ -70,7 +70,9 @@ def border(hwnd):
     try:
         # Request a client paint rather than sampling desktop pixels, which
         # can be occluded by another application during an automated test.
-        assert u.PrintWindow(hwnd, memory, 1), "Canvas capture failed"
+        # The canvas is an OpenGL window; flag 1 (PW_CLIENTONLY) does not capture
+        # its content. 3 adds PW_RENDERFULLCONTENT, which asks DWM for the composed picture.
+        assert u.PrintWindow(hwnd, memory, 3), "Canvas capture failed"
         return g.GetPixel(memory, rect.right // 2, 10)
     finally:
         g.SelectObject(memory, previous)

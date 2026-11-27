@@ -51,7 +51,7 @@ sh tools/build-linux.sh        # dist/linux/c64emu, then the tests if a display 
 ```
 
 On Ubuntu the packages are `g++ cmake ninja-build pkg-config libgtk-3-dev libasound2-dev
-libpng-dev zlib1g-dev`.
+libpng-dev zlib1g-dev libgl1-mesa-dev libegl1-mesa-dev`.
 
 ## Build the packages
 

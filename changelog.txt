@@ -12,6 +12,8 @@
 - File > Set ROM Folder, saved as [Paths] RomDir; ini values may contain spaces
 - Audio follows the rate the backend grants (ALSA commonly 48000 Hz); XAudio2 on Windows, ALSA on Linux
 - Linux gamepads: touchpads are no longer mistaken for sticks; the first connected pad is used
+- The picture is drawn with OpenGL 3.3 (vsynced texture and shader). Settings > Screen Type: Smooth,
+  Sharp, Crisp and a new TV look (composite blur and colour fringing); --smooth/--sharp/--crisp/--tv
 
 ### 1541
 - Bit-level read path: 16 MHz reference clock, read-clock recentering on flux, ten-bit SYNC,

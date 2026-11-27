@@ -1,12 +1,12 @@
+#include "gl_view.h"      // pulls in glew.h, which must precede wx's GL headers
 #include <wx/wx.h>
-#include <wx/dcbuffer.h>
+#include <wx/glcanvas.h>
 #include <wx/stdpaths.h>
 #include <wx/filename.h>
 #include <wx/filedlg.h>
 #include <wx/aboutdlg.h>
 #include <wx/iconbndl.h>
 #include <wx/mstream.h>
-#include <wx/graphics.h>
 #include <wx/dirdlg.h>
 #include <wx/config.h>
 #include <atomic>
@@ -33,16 +33,17 @@ using namespace frontend;
 namespace {
 enum { Cart=wxID_HIGHEST+1,Eject,Prg,Disk,Reset,Pause,Shot,Pal,Ntsc,Lle,Hle,
        Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp,RomDir,PauseInactive,CaptureClick,
-       FilterSmooth,FilterSharp,FilterCrisp };
-// Saved names of the Settings > Scaling Filter choices, in menu order.
-const char* const filter_names[]={"smooth","sharp","crisp"};
+       FilterSmooth,FilterSharp,FilterCrisp,FilterTv };
+// Saved names of the Settings > Screen Type choices, in menu order (they match ScreenType).
+const char* const filter_names[]={"smooth","sharp","crisp","tv"};
 Options options;
 std::string smoke_output;
 // --smoke-test (house switch, used by CTest and the package builds): open the real
 // window with a synthetic picture, optionally the About box, optionally save what
 // the window draws to a PNG, then exit. No ROMs, no audio, no settings written.
 bool house_smoke=false, smoke_about=false;
-int scaling_override=-1;      // --smooth / --sharp / --crisp: this run only, nothing saved
+int smoke_delay_ms=0;          // --smoke-ms N: how long --smoke-test waits before it captures and exits
+int scaling_override=-1;      // --smooth / --sharp / --crisp / --tv: this run only, nothing saved
 wxString smoke_screenshot;
 int result_code=0;
 int initial_scale=3;
@@ -154,8 +155,13 @@ wxImage image_of(const Frame& frame,bool pal) {
 class MainFrame final:public wxFrame {
     Worker worker_;
     Snapshot state_;
-    wxPanel* canvas_=nullptr;
-    wxPanel* bar_=nullptr;           // the button row; hidden in fullscreen
+    wxGLCanvas* canvas_=nullptr;
+    std::unique_ptr<wxGLContext> context_;
+    GlView gl_;
+    bool gl_ready_=false, gl_failed_=false;
+    std::shared_ptr<const Frame> uploaded_frame_;   // the frame in the GL texture
+    bool uploaded_pal_=false, uploaded_=false;
+    wxPanel* bar_=nullptr;          // the button row; hidden in fullscreen
     wxButton* pause_button_=nullptr;
     wxTimer timer_{this};
     wxTimer smoke_timer_;            // --smoke-test: closes the window after a moment
@@ -170,15 +176,10 @@ class MainFrame final:public wxFrame {
     bool captured_=false;
     bool pause_inactive_=true;       // Settings > Pause When Inactive
     bool capture_on_click_=false;    // Settings > Capture Mouse on Click
-    int filter_=0;                   // Settings > Scaling Filter: 0 smooth, 1 sharp, 2 crisp
-    int bitmap_kx_=1,bitmap_ky_=1;   // whole-number enlargement of the cached bitmap
+    int filter_=0;                   // Settings > Screen Type: 0 smooth, 1 sharp, 2 crisp, 3 tv
     bool parity_ok_=true;
     int restore_size_ticks_=0;
     std::atomic<bool> present_pending_{false};
-    // Native-size bitmap of the frame last painted; rebuilt only for a new frame.
-    wxBitmap frame_bitmap_;
-    std::shared_ptr<const Frame> bitmap_frame_;
-    bool bitmap_pal_=false;
 #ifdef __WXMSW__
     std::map<int,monsel::MonitorDesc> monitor_items_;
     wxMenu* monitor_menu_=nullptr;
@@ -214,15 +215,16 @@ public:
             const bool was_smooth=wxConfigBase::Get()->ReadBool("smooth_scaling",true);
             const wxString saved=wxConfigBase::Get()->Read("scaling_filter",was_smooth?"smooth":"sharp");
             filter_=0;
-            for(int i=0;i<3;++i)if(saved==filter_names[i])filter_=i;
+            for(int i=0;i<4;++i)if(saved==filter_names[i])filter_=i;
             if(scaling_override>=0)filter_=scaling_override;
         }
         auto filter=new wxMenu;
         filter->AppendRadioItem(FilterSmooth,"S&mooth");
         filter->AppendRadioItem(FilterSharp,"&Sharp (hard pixel edges)");
         filter->AppendRadioItem(FilterCrisp,"&Crisp (whole-number enlargement, then smoothed)");
+        filter->AppendRadioItem(FilterTv,"&TV (composite: soft, with colour fringing)");
         filter->Check(FilterSmooth+filter_,true);
-        settings->AppendSubMenu(filter,"Scaling Fi&lter");
+        settings->AppendSubMenu(filter,"Scree&n Type");
         settings->AppendSeparator();
         settings->AppendCheckItem(PauseInactive,"Pause When &Inactive")->Check(pause_inactive_);
         settings->AppendCheckItem(CaptureClick,"&Capture Mouse on Click (F10 releases)")->Check(capture_on_click_);
@@ -264,8 +266,14 @@ public:
             if(!closing_&&!IsBeingDeleted())canvas_->SetFocus();
         });
         // Emulator keys must bypass dialog navigation (notably Return/Tab).
-        canvas_=new wxPanel(this,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxWANTS_CHARS);
-        canvas_->SetBackgroundStyle(wxBG_STYLE_PAINT);
+        // The picture is an OpenGL 3.3 core texture (see gl_view.cpp); the context is
+        // created now and made current in the first paint, once the window is realised.
+        wxGLAttributes attrs;
+        attrs.PlatformDefaults().RGBA().DoubleBuffer().Depth(0).EndList();
+        canvas_=new wxGLCanvas(this,attrs,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxWANTS_CHARS);
+        wxGLContextAttrs context_attrs;
+        context_attrs.PlatformDefaults().CoreProfile().OGLVersion(3,3).EndList();
+        context_=std::make_unique<wxGLContext>(canvas_,nullptr,&context_attrs);
         auto sizer=new wxBoxSizer(wxVERTICAL); sizer->Add(bar_,0,wxEXPAND); sizer->Add(canvas_,1,wxEXPAND); SetSizer(sizer);
         size_window(initial_scale,initial_pal);
 #ifdef __WXMSW__
@@ -292,7 +300,7 @@ public:
         Bind(wxEVT_MENU_CLOSE,[this](wxMenuEvent& e){e.Skip();if(IsBeingDeleted())return;if(!modal_)worker_.post({Action::Active,should_run(IsActive(),IsIconized())});});
         Bind(wxEVT_MENU,&MainFrame::menu,this);
         Bind(wxEVT_CLOSE_WINDOW,[this](wxCloseEvent& e){
-            if(state_.done) {worker_.join();Destroy();return;}
+            if(state_.done) {worker_.join();release_gl();Destroy();return;}
             closing_=true; release(); worker_.post({Action::Stop});
             if(e.CanVeto())e.Veto();
         });
@@ -419,68 +427,65 @@ public:
         }
         canvas_->Refresh(false);canvas_->SetFocus();
     }
-    // The frame as the emulator draws it, in C64 pixels.
-    static wxSize picture_pixels(bool pal) { return wxSize(384,pal?262:246); }
-    // The image with every pixel repeated kx by ky times (hard edges).
-    static wxImage enlarged(const wxImage& source,int kx,int ky) {
-        if(kx==1&&ky==1)return source;
-        const int sw=source.GetWidth(),sh=source.GetHeight();
-        wxImage result(sw*kx,sh*ky,false);
-        const unsigned char* in=source.GetData();
-        unsigned char* out=result.GetData();
-        const size_t row_bytes=size_t(sw)*kx*3;
-        for(int y=0;y<sh;++y) {
-            unsigned char* row=out+size_t(y)*ky*row_bytes;
-            unsigned char* p=row;
-            for(int x=0;x<sw;++x,in+=3)
-                for(int r=0;r<kx;++r){*p++=in[0];*p++=in[1];*p++=in[2];}
-            for(int r=1;r<ky;++r)std::memcpy(row+size_t(r)*row_bytes,row,row_bytes);
+    // Creates the GL objects on the first paint: the window must be realised before
+    // the context can be made current (GTK). A failure is reported once and ends the run.
+    bool init_gl() {
+        if(gl_ready_)return true;
+        if(gl_failed_)return false;
+        std::string error;
+        if(!context_->IsOK())error="Unable to create an OpenGL 3.3 context. Check the display driver.";
+        else if(!canvas_->SetCurrent(*context_))error="Unable to use the OpenGL context. Check the display driver.";
+        else if(!gl_.init(&error)){}
+        if(!error.empty()){
+            gl_failed_=true;result_code=1;
+            CallAfter([this,error]{
+                if(IsBeingDeleted())return;
+                begin_modal();wxMessageBox(wxString::FromUTF8(error),"C64 Emulator",wxOK|wxICON_ERROR,this);end_modal();
+                Close();
+            });
+            return false;
         }
-        return result;
+        canvas_->SetSwapInterval(1);   // present on the vertical blank
+        if(!gl_.tv_available())GetMenuBar()->Enable(FilterTv,false);
+        gl_ready_=true;
+        return true;
+    }
+    // Frees the GL objects while the context can still be made current.
+    void release_gl() {
+        if(gl_ready_&&canvas_->SetCurrent(*context_))gl_.shutdown();
+        gl_ready_=false;gl_failed_=true;context_.reset();   // failed: no late paint may start GL again
     }
     void paint() {
-        wxAutoBufferedPaintDC dc(canvas_);dc.SetBackground(*wxBLACK_BRUSH);dc.Clear();
-        if(!state_.frame)return;
-        wxSize size=canvas_->GetClientSize(); int w=size.x,h=size.y;
-        if(w<1||h<1)return;
-        // One picture shape everywhere: that of the window's scale steps (pixel
-        // dimensions times the pixel aspect ratio), so nothing changes shape between
-        // a window and fullscreen. The picture is centred; fullscreen leaves a small
-        // margin. (The old fullscreen formula applied the pixel aspect ratio to a
-        // 4:3 box, which squeezed the picture to about 1.07:1 on NTSC.)
-        const wxSize unit=picture_size(1,state_.pal);
-        const double aspect=double(unit.x)/unit.y;
-        if(IsFullScreen()){w=int(w*.98);h=int(h*.98);}
-        if(double(w)/h>=aspect)w=int(h*aspect+0.5);else h=int(w/aspect+0.5);
-        w=std::max(1,w);h=std::max(1,h);
-        // Settings > Scaling Filter.
-        //   Smooth: the native frame is blended up to the picture size, like a TV.
-        //   Sharp:  every C64 pixel is a hard-edged block (widths can differ by one
-        //           screen pixel, because the horizontal stretch is not whole).
-        //   Crisp:  the frame is first enlarged by whole numbers with hard edges,
-        //           and only the remaining fraction is blended. Pixels stay crisp
-        //           and come out evenly sized.
-        const wxSize native=picture_pixels(state_.pal);
-        int kx=1,ky=1;
-        if(filter_==FilterCrisp-FilterSmooth) {
-            // Whole-number factors that fit; beyond 4 the blended remainder is
-            // already thinner than a screen pixel per C64 pixel edge.
-            kx=std::clamp(w/native.x,1,4);ky=std::clamp(h/native.y,1,4);
+        wxPaintDC dc(canvas_);    // required even though GL does the drawing
+        if(!init_gl())return;
+        canvas_->SetCurrent(*context_);
+        const wxSize client=canvas_->GetClientSize();
+        const double dpi=canvas_->GetContentScaleFactor();
+        const int width=std::max(1,int(client.x*dpi)),height=std::max(1,int(client.y*dpi));
+        glViewport(0,0,width,height);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+        if(state_.frame) {
+            // One picture shape everywhere: that of the window's scale steps (pixel
+            // dimensions times the pixel aspect ratio), so nothing changes shape between
+            // a window and fullscreen. The picture is centred; fullscreen leaves a small
+            // margin. (The old fullscreen formula applied the pixel aspect ratio to a
+            // 4:3 box, which squeezed the picture to about 1.07:1 on NTSC.)
+            const wxSize unit=picture_size(1,state_.pal);
+            const double aspect=double(unit.x)/unit.y;
+            int w=width,h=height;
+            if(IsFullScreen()){w=int(w*.98);h=int(h*.98);}
+            if(double(w)/h>=aspect)w=int(h*aspect+0.5);else h=int(w/aspect+0.5);
+            w=std::max(1,w);h=std::max(1,h);
+            // GL's origin is the bottom left corner.
+            glViewport((width-w)/2,(height-h)/2,w,h);
+            if(uploaded_frame_!=state_.frame||uploaded_pal_!=state_.pal||!uploaded_) {
+                const int crop=state_.pal?0:8;
+                gl_.upload(state_.frame->pixels.data()+crop*384,384,262-2*crop);
+                uploaded_frame_=state_.frame;uploaded_pal_=state_.pal;uploaded_=true;
+            }
+            // Settings > Screen Type (the enum order is the menu order).
+            gl_.draw(static_cast<ScreenType>(filter_),w,h);
         }
-        if(bitmap_frame_!=state_.frame||bitmap_pal_!=state_.pal||bitmap_kx_!=kx||bitmap_ky_!=ky||!frame_bitmap_.IsOk()) {
-            frame_bitmap_=wxBitmap(enlarged(image_of(*state_.frame,state_.pal),kx,ky));
-            bitmap_frame_=state_.frame;bitmap_pal_=state_.pal;bitmap_kx_=kx;bitmap_ky_=ky;
-        }
-        // The platform renderer does the stretch to the final size: resampling in
-        // software on every paint stalls the UI thread at fullscreen sizes.
-        if(std::unique_ptr<wxGraphicsContext> gc{wxGraphicsContext::CreateFromUnknownDC(dc)}) {
-            gc->SetInterpolationQuality(filter_==FilterSharp-FilterSmooth?wxINTERPOLATION_NONE:wxINTERPOLATION_GOOD);
-            gc->DrawBitmap(frame_bitmap_,(size.x-w)/2,(size.y-h)/2,w,h);
-        } else {
-            // Plain blit: always hard-edged.
-            wxMemoryDC source(frame_bitmap_);
-            dc.StretchBlit((size.x-w)/2,(size.y-h)/2,w,h,&source,0,0,frame_bitmap_.GetWidth(),frame_bitmap_.GetHeight());
-        }
+        canvas_->SwapBuffers();
     }
     void begin_modal(){++modal_;release();worker_.post({Action::Active,0});}
     void end_modal(){if(--modal_>0)return;worker_.post({Action::Active,should_run(IsActive(),IsIconized())});canvas_->SetFocus();}
@@ -529,7 +534,7 @@ public:
             if(dialog)dialog->EndModal(wxID_OK);
             Close();
         });
-        smoke_timer_.StartOnce(smoke_screenshot.empty()?700:1500);
+        smoke_timer_.StartOnce(smoke_delay_ms>0?smoke_delay_ms:smoke_screenshot.empty()?700:1500);
     }
     void custom_keys() {
         begin_modal(); wxDialog dialog(this,wxID_ANY,"Configure Joystick Keys");
@@ -556,7 +561,7 @@ public:
         }
 #endif
         if(id==Custom){custom_keys();return;}
-        if(id>=FilterSmooth&&id<=FilterCrisp) {
+        if(id>=FilterSmooth&&id<=FilterTv) {
             filter_=id-FilterSmooth;
             wxConfigBase::Get()->Write("scaling_filter",wxString(filter_names[filter_]));
             wxConfigBase::Get()->Flush();
@@ -600,7 +605,7 @@ public:
         // The timer keeps firing inside a modal dialog's event loop. Shutdown
         // waits for the dialog to close: destroying the frame under it is not safe.
         if(state_.done&&modal_)return;
-        if(state_.done){worker_.join();timer_.Stop();if(!state_.error.empty()&&!closing_)wxMessageBox(wxString::FromUTF8(state_.error),"Error",wxOK|wxICON_ERROR,this);Destroy();return;}
+        if(state_.done){worker_.join();timer_.Stop();if(!state_.error.empty()&&!closing_)wxMessageBox(wxString::FromUTF8(state_.error),"Error",wxOK|wxICON_ERROR,this);release_gl();Destroy();return;}
         if(closing_)return;
         if(!state_.ready)return;
         if(restore_size_ticks_>0&&--restore_size_ticks_==0&&!IsFullScreen())size_window(state_.scale,state_.pal);
@@ -685,10 +690,10 @@ public:
             else if(arg=="--monitor"||arg=="-monitor"){wxString value=wxString::FromUTF8(next());long number=0;if(!value.ToLong(&number)||number<1||number>32767){wxMessageBox("Monitor must be a positive number.","C64 Emulator");return false;}monitor_override=int(number);monitor_id_override.clear();}
             else if(arg=="--monitor-id"||arg=="-monitorid")monitor_id_override=next();
 #endif
-            else if(arg=="--smooth")scaling_override=0;else if(arg=="--sharp")scaling_override=1;else if(arg=="--crisp")scaling_override=2;
-            else if(arg=="--smoke-test")house_smoke=true;else if(arg=="--about")smoke_about=true;else if(arg=="--screenshot")smoke_screenshot=wxString::FromUTF8(next());
+            else if(arg=="--smooth")scaling_override=0;else if(arg=="--sharp")scaling_override=1;else if(arg=="--crisp")scaling_override=2;else if(arg=="--tv")scaling_override=3;
+            else if(arg=="--smoke-test")house_smoke=true;else if(arg=="--about")smoke_about=true;else if(arg=="--smoke-ms")smoke_delay_ms=atoi(next().c_str());else if(arg=="--screenshot")smoke_screenshot=wxString::FromUTF8(next());
             else if(arg=="--smoke")smoke_output=next();else if(arg=="--silent")options.silent=true;else if(arg=="-cycle"||arg=="/cycle"||arg=="--cycle")options.cycle=true;
-            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [--smooth | --sharp | --crisp] [FILE]\n\nTesting: --smoke-test [--about] [--screenshot PNG]","C64Emu");return false;}
+            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [--smooth | --sharp | --crisp | --tv] [FILE]\n\nTesting: --smoke-test [--about] [--screenshot PNG] [--smoke-ms N]","C64Emu");return false;}
             else if(arg.StartsWith("-")){wxMessageBox("Unknown option: "+arg+"\nRun with --help for the list of options.","C64 Emulator",wxOK|wxICON_ERROR);return false;}
             else options.startup=arg.ToUTF8().data();}
         if(!options.startup.empty())options.startup=std::filesystem::absolute(std::filesystem::u8path(options.startup)).u8string();

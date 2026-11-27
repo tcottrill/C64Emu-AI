@@ -8,3 +8,5 @@ Local changes to the copied files, to carry back to the source project:
 - `input/linux/evdev_joystick.cpp`: a node that cannot be opened is retried for a few rescans before it is given up on, and a reused node that is no longer a gamepad is closed.
 
 `window/monitor_select.cpp` and `.h` are a vendored copy of the master in `C:\Source2026\shared\monitor_select`, identical apart from the first comment line that names the master. Keep them in sync with it. Every Windows GUI target compiles this stable monitor-selection module.
+
+`thirdparty/glew` is GLEW (BSD/MIT licensed), copied from the Pet-GPT tree. It loads the OpenGL 3.3 functions for `frontend/gl_view.cpp`.
