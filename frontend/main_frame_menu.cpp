@@ -2,7 +2,6 @@
 // Windows startup-monitor menu.
 #include "main_frame.h"
 #include "ui.h"
-#include <wx/config.h>
 #include <wx/dirdlg.h>
 #include <wx/filedlg.h>
 
@@ -261,20 +260,26 @@ void MainFrame::on_command(wxCommandEvent& event) {
 
 void MainFrame::choose_screen_type(int id) {
     filter_ = id - FilterSmooth;
-    wxConfigBase::Get()->Write("scaling_filter", wxString(filter_names_[filter_]));
-    wxConfigBase::Get()->Flush();
+    save_setting("Display", "ScreenType", filter_names_[filter_]);
     canvas_->Refresh(false);
 }
 
-// Settings > Pause When Inactive and Capture Mouse on Click, saved at once.
+void MainFrame::save_setting(const char* section, const char* key, std::string value) {
+    Command c{Action::Setting};
+    c.section = section;
+    c.key = key;
+    c.path = std::move(value);
+    worker_.post(c);
+}
+
+// Settings > Pause When Inactive and Capture Mouse on Click, saved at once in the ini ([Display]).
 void MainFrame::toggle_window_option(int id, bool checked) {
     if (id == PauseInactive) {
         pause_inactive_ = checked;
     } else {
         capture_on_click_ = checked;
     }
-    wxConfigBase::Get()->Write(id == PauseInactive ? "pause_when_inactive" : "capture_mouse_on_click", checked);
-    wxConfigBase::Get()->Flush();
+    worker_.post({id == PauseInactive ? Action::PauseInactive : Action::CaptureClick, checked ? 1 : 0});
     if (!capture_on_click_ && captured_) {
         release();
     }

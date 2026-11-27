@@ -27,11 +27,9 @@ public:
         wxInitAllImageHandlers();
         SetAppName("C64Emu");
         SetVendorName("tcottrill");
-        // The theme chosen in About lives in wxConfig (registry on Windows, a file on
-        // Linux). The emulator's own settings stay in c64Emu.ini, shared with the
-        // original Win32 frontend.
-        wxConfigBase::Set(new wxConfig("C64Emu", "tcottrill"));
-        SetAppearance(savedAppearance());   // before the first window (Windows applies it only then)
+        // Every setting, the theme included, lives in c64Emu.ini: the program is portable and
+        // writes nothing to the registry. wxConfig is never created, not even on demand.
+        wxConfigBase::DontCreateOnDemand();
         // Linux: settings go under ~/.local/share and ~/.config (XDG), not a dot folder in $HOME.
         wxStandardPaths::Get().SetFileLayout(wxStandardPaths::FileLayout_XDG);
         std::vector<wxString> args;
@@ -48,6 +46,10 @@ public:
             wxMessageBox(error, "C64 Emulator", wxOK | wxICON_ERROR);
             return false;
         }
+        // The theme comes from the ini, so only now; still before the first window
+        // (Windows applies it only then).
+        setSavedTheme(wxString::FromUTF8(launch_.theme));
+        SetAppearance(savedAppearance());
         LogOpen("c64Emu.log");
         if (!launch_.smoke_output.empty()) {
             Log::setLevel(Log::Level::Error);

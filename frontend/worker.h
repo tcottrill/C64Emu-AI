@@ -32,6 +32,9 @@ enum class Action {
     Custom,
     Scale,
     Toolbar,    // value: 1 shows the button row, 0 hides it (saved as [Display] ShowToolbar)
+    PauseInactive,   // value: 1 or 0 (saved as [Display] PauseWhenInactive)
+    CaptureClick,    // value: 1 or 0 (saved as [Display] CaptureMouseOnClick)
+    Setting,    // a window setting for the ini: [section] key = path (the worker owns the ini file)
     Warp,
     Monitor,
     Roms,
@@ -44,6 +47,7 @@ struct Command {
     int value = 0;
     int extra = 0;
     std::string path;
+    std::string section, key;   // Action::Setting
     JoystickKeyConfig keys{};
 };
 

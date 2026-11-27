@@ -75,6 +75,8 @@ private:
     void choose_screen_type(int id);
     void toggle_window_option(int id, bool checked);
     void set_toolbar(bool show, bool save = true);
+    // Saves a window setting in c64Emu.ini through the worker, which owns the file.
+    void save_setting(const char* section, const char* key, std::string value);
     void choose_rom_folder();
     void load_or_save_file(int id);
 

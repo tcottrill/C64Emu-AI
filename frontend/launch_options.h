@@ -39,6 +39,9 @@ struct LaunchOptions {
 
     int initial_scale = 3;                // from the ini, [Display] Scale
     bool show_toolbar = true;             // from the ini, [Display] ShowToolbar
+    bool pause_inactive = true;           // from the ini, [Display] PauseWhenInactive
+    bool capture_on_click = false;        // from the ini, [Display] CaptureMouseOnClick
+    std::string theme = "system";         // from the ini, [Display] Theme (system, light, dark)
     bool initial_pal = false;             // from the ini, [Video] Standard
 
 #ifdef __WXMSW__

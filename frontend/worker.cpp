@@ -197,6 +197,15 @@ void Worker::run(Options options) {
                 case Action::Toolbar:
                     set_config_int("Display", "ShowToolbar", c.value != 0 ? 1 : 0);
                     break;
+                case Action::PauseInactive:
+                    set_config_int("Display", "PauseWhenInactive", c.value != 0 ? 1 : 0);
+                    break;
+                case Action::CaptureClick:
+                    set_config_int("Display", "CaptureMouseOnClick", c.value != 0 ? 1 : 0);
+                    break;
+                case Action::Setting:
+                    set_config_string(c.section, c.key, c.path);
+                    break;
                 case Action::Warp:
                     App_ToggleWarp();
                     break;

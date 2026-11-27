@@ -2,7 +2,7 @@
 // main_frame_*.cpp files (see main_frame.h).
 #include "main_frame.h"
 #include "ui.h"
-#include <wx/config.h>
+#include "iniFile.h"
 
 namespace frontend {
 
@@ -12,6 +12,8 @@ MainFrame::MainFrame(const LaunchOptions& launch, int& exit_code)
       exit_code_(exit_code) {
     SetIcons(appIcons());
     load_window_settings();
+    // The About box's theme choice goes to [Display] Theme.
+    setThemeSaver([this](const wxString& theme) { save_setting("Display", "Theme", theme.ToStdString()); });
     build_menu_bar();
     build_button_row();
     create_canvas();
@@ -63,12 +65,12 @@ void MainFrame::load_window_settings() {
     // [Display] ShowToolbar was read with the other start-up settings (prepare_launch);
     // --hide-toolbar hides the row for this run only.
     show_toolbar_ = launch_.show_toolbar && !launch_.hide_toolbar;
-    // Window behaviour, kept with the theme in wxConfig (they are not emulator settings).
-    pause_inactive_ = wxConfigBase::Get()->ReadBool("pause_when_inactive", true);
-    capture_on_click_ = wxConfigBase::Get()->ReadBool("capture_mouse_on_click", false);
-    // "scaling_filter" replaced the earlier on/off "smooth_scaling" setting.
-    const bool was_smooth = wxConfigBase::Get()->ReadBool("smooth_scaling", true);
-    const wxString saved = wxConfigBase::Get()->Read("scaling_filter", was_smooth ? "smooth" : "sharp");
+    // [Display] PauseWhenInactive and CaptureMouseOnClick, read with them.
+    pause_inactive_ = launch_.pause_inactive;
+    capture_on_click_ = launch_.capture_on_click;
+    // Screen type and TV knobs from c64Emu.ini; the worker has not started yet, so this thread
+    // may still read the file directly.
+    const std::string saved = get_config_string(std::string("Display"), std::string("ScreenType"), std::string("smooth"));
     filter_ = 0;
     for (int i = 0; i < 4; ++i) {
         if (saved == filter_names_[i]) {
@@ -78,10 +80,10 @@ void MainFrame::load_window_settings() {
     if (launch_.screen_type_override >= 0) {
         filter_ = launch_.screen_type_override;
     }
-    // The TV screen type's settings, one wxConfig value per knob, read before the first paint.
+    // The TV screen type's settings, one [TV] value per knob, read before the first paint.
     for (int i = 0; i < GlView::tv_knob_count; ++i) {
         const auto& knob = GlView::tv_knob(i);
-        gl_.set_tv_value(i, float(wxConfigBase::Get()->ReadDouble(wxString("tv_") + knob.name, knob.initial)));
+        gl_.set_tv_value(i, get_config_float("TV", knob.name, knob.initial));
     }
     if (launch_.tv_preset_override >= 0) {
         gl_.apply_tv_preset(launch_.tv_preset_override);

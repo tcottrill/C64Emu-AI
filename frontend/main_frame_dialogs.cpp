@@ -3,7 +3,6 @@
 #include "key_input.h"
 #include "keyboard_dialog.h"
 #include "ui.h"
-#include <wx/config.h>
 #include <wx/display.h>
 #include <wx/filedlg.h>
 #include <algorithm>
@@ -30,9 +29,8 @@ void MainFrame::show_tv_dialog() {
 
 void MainFrame::tv_settings_changed() {
     for (int i = 0; i < GlView::tv_knob_count; ++i) {
-        wxConfigBase::Get()->Write(wxString("tv_") + GlView::tv_knob(i).name, double(gl_.tv_value(i)));
+        save_setting("TV", GlView::tv_knob(i).name, std::to_string(gl_.tv_value(i)));
     }
-    wxConfigBase::Get()->Flush();
     if (canvas_) {
         canvas_->Refresh(false);
     }

@@ -3,7 +3,6 @@
 #include "ui.h"
 #include <wx/aboutdlg.h>
 #include <wx/generic/aboutdlgg.h>
-#include <wx/config.h>
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
 #include <wx/mstream.h>
@@ -24,7 +23,10 @@ wxApp::Appearance appearance(const wxString& theme)
  return theme == "light" ? wxApp::Appearance::Light : theme == "dark" ? wxApp::Appearance::Dark : wxApp::Appearance::System;
 }
 
-wxString savedTheme() { return wxConfigBase::Get()->Read("theme", "system"); }
+wxString g_theme = "system";
+std::function<void(const wxString&)> g_saveTheme;
+
+wxString savedTheme() { return g_theme; }
 
 // wx's own About box with a theme choice under the text. GTK changes the theme of open windows
 // at once; Windows (wx's dark mode) only when windows are created, so there it applies on the
@@ -45,8 +47,8 @@ class AboutDialog : public wxGenericAboutDialog {
   AddControl(row, wxSizerFlags().Border(wxUP | wxDOWN));
   choice->Bind(wxEVT_CHOICE, [this](wxCommandEvent& e) {
    const wxString theme = themeNames[std::clamp(e.GetSelection(), 0, 2)];
-   wxConfigBase::Get()->Write("theme", theme);
-   wxConfigBase::Get()->Flush();
+   g_theme = theme;
+   if (g_saveTheme) g_saveTheme(theme);
 #ifdef __WXMSW__
    wxMessageBox("The new theme applies the next time C64Emu starts.", "Theme", wxOK | wxICON_INFORMATION, this);
 #else
@@ -149,6 +151,8 @@ protected:
 } // namespace
 
 wxApp::Appearance savedAppearance() { return appearance(savedTheme()); }
+void setSavedTheme(const wxString& theme) { g_theme = theme; }
+void setThemeSaver(std::function<void(const wxString&)> save) { g_saveTheme = std::move(save); }
 
 void openKofiPage() { wxLaunchDefaultBrowser(kofiPage); }
 

@@ -217,6 +217,9 @@ bool prepare_launch(LaunchOptions& launch, wxString* error) {
     SetIniFile(worker.config.c_str());
     launch.initial_scale = std::clamp(get_config_int("Display", "Scale", 3), 1, 4);
     launch.show_toolbar = get_config_int("Display", "ShowToolbar", 1) != 0;
+    launch.pause_inactive = get_config_int("Display", "PauseWhenInactive", 1) != 0;
+    launch.capture_on_click = get_config_int("Display", "CaptureMouseOnClick", 0) != 0;
+    launch.theme = get_config_string(std::string("Display"), std::string("Theme"), std::string("system"));
     launch.initial_pal = get_config_string(std::string("Video"), std::string("Standard"), std::string("NTSC")) == "PAL";
 #ifdef __WXMSW__
     launch.starting_monitor =
