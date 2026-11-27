@@ -27,18 +27,22 @@
 #include <set>
 #include <map>
 #include <algorithm>
+#include <cstring>
 
 using namespace frontend;
 namespace {
 enum { Cart=wxID_HIGHEST+1,Eject,Prg,Disk,Reset,Pause,Shot,Pal,Ntsc,Lle,Hle,
-       Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp,RomDir,PauseInactive,CaptureClick,SmoothScaling };
+       Scale1,Scale2,Scale3,Scale4,Port1,Port2,Arrows,Wasd,Numpad,Custom,Fullscreen,Warp,RomDir,PauseInactive,CaptureClick,
+       FilterSmooth,FilterSharp,FilterCrisp };
+// Saved names of the Settings > Scaling Filter choices, in menu order.
+const char* const filter_names[]={"smooth","sharp","crisp"};
 Options options;
 std::string smoke_output;
 // --smoke-test (house switch, used by CTest and the package builds): open the real
 // window with a synthetic picture, optionally the About box, optionally save what
 // the window draws to a PNG, then exit. No ROMs, no audio, no settings written.
 bool house_smoke=false, smoke_about=false;
-int scaling_override=-1;      // --smooth / --sharp: this run only, nothing saved
+int scaling_override=-1;      // --smooth / --sharp / --crisp: this run only, nothing saved
 wxString smoke_screenshot;
 int result_code=0;
 int initial_scale=3;
@@ -166,7 +170,8 @@ class MainFrame final:public wxFrame {
     bool captured_=false;
     bool pause_inactive_=true;       // Settings > Pause When Inactive
     bool capture_on_click_=false;    // Settings > Capture Mouse on Click
-    bool smooth_scaling_=true;       // Settings > Smooth Scaling (off: hard pixel edges)
+    int filter_=0;                   // Settings > Scaling Filter: 0 smooth, 1 sharp, 2 crisp
+    int bitmap_kx_=1,bitmap_ky_=1;   // whole-number enlargement of the cached bitmap
     bool parity_ok_=true;
     int restore_size_ticks_=0;
     std::atomic<bool> present_pending_{false};
@@ -204,9 +209,21 @@ public:
         // Window behaviour, kept with the theme in wxConfig (they are not emulator settings).
         pause_inactive_=wxConfigBase::Get()->ReadBool("pause_when_inactive",true);
         capture_on_click_=wxConfigBase::Get()->ReadBool("capture_mouse_on_click",false);
-        smooth_scaling_=scaling_override>=0?scaling_override!=0:wxConfigBase::Get()->ReadBool("smooth_scaling",true);
+        {
+            // "scaling_filter" replaced the earlier on/off "smooth_scaling" setting.
+            const bool was_smooth=wxConfigBase::Get()->ReadBool("smooth_scaling",true);
+            const wxString saved=wxConfigBase::Get()->Read("scaling_filter",was_smooth?"smooth":"sharp");
+            filter_=0;
+            for(int i=0;i<3;++i)if(saved==filter_names[i])filter_=i;
+            if(scaling_override>=0)filter_=scaling_override;
+        }
+        auto filter=new wxMenu;
+        filter->AppendRadioItem(FilterSmooth,"S&mooth");
+        filter->AppendRadioItem(FilterSharp,"&Sharp (hard pixel edges)");
+        filter->AppendRadioItem(FilterCrisp,"&Crisp (whole-number enlargement, then smoothed)");
+        filter->Check(FilterSmooth+filter_,true);
+        settings->AppendSubMenu(filter,"Scaling Fi&lter");
         settings->AppendSeparator();
-        settings->AppendCheckItem(SmoothScaling,"S&mooth Scaling")->Check(smooth_scaling_);
         settings->AppendCheckItem(PauseInactive,"Pause When &Inactive")->Check(pause_inactive_);
         settings->AppendCheckItem(CaptureClick,"&Capture Mouse on Click (F10 releases)")->Check(capture_on_click_);
 #ifdef __WXMSW__
@@ -402,13 +419,28 @@ public:
         }
         canvas_->Refresh(false);canvas_->SetFocus();
     }
+    // The frame as the emulator draws it, in C64 pixels.
+    static wxSize picture_pixels(bool pal) { return wxSize(384,pal?262:246); }
+    // The image with every pixel repeated kx by ky times (hard edges).
+    static wxImage enlarged(const wxImage& source,int kx,int ky) {
+        if(kx==1&&ky==1)return source;
+        const int sw=source.GetWidth(),sh=source.GetHeight();
+        wxImage result(sw*kx,sh*ky,false);
+        const unsigned char* in=source.GetData();
+        unsigned char* out=result.GetData();
+        const size_t row_bytes=size_t(sw)*kx*3;
+        for(int y=0;y<sh;++y) {
+            unsigned char* row=out+size_t(y)*ky*row_bytes;
+            unsigned char* p=row;
+            for(int x=0;x<sw;++x,in+=3)
+                for(int r=0;r<kx;++r){*p++=in[0];*p++=in[1];*p++=in[2];}
+            for(int r=1;r<ky;++r)std::memcpy(row+size_t(r)*row_bytes,row,row_bytes);
+        }
+        return result;
+    }
     void paint() {
         wxAutoBufferedPaintDC dc(canvas_);dc.SetBackground(*wxBLACK_BRUSH);dc.Clear();
         if(!state_.frame)return;
-        if(bitmap_frame_!=state_.frame||bitmap_pal_!=state_.pal||!frame_bitmap_.IsOk()) {
-            frame_bitmap_=wxBitmap(image_of(*state_.frame,state_.pal));
-            bitmap_frame_=state_.frame;bitmap_pal_=state_.pal;
-        }
         wxSize size=canvas_->GetClientSize(); int w=size.x,h=size.y;
         if(w<1||h<1)return;
         // One picture shape everywhere: that of the window's scale steps (pixel
@@ -421,13 +453,28 @@ public:
         if(IsFullScreen()){w=int(w*.98);h=int(h*.98);}
         if(double(w)/h>=aspect)w=int(h*aspect+0.5);else h=int(w/aspect+0.5);
         w=std::max(1,w);h=std::max(1,h);
-        // Let the platform renderer stretch the native-size bitmap. Resampling
-        // the image in software on every paint stalls the UI thread at
-        // fullscreen sizes.
+        // Settings > Scaling Filter.
+        //   Smooth: the native frame is blended up to the picture size, like a TV.
+        //   Sharp:  every C64 pixel is a hard-edged block (widths can differ by one
+        //           screen pixel, because the horizontal stretch is not whole).
+        //   Crisp:  the frame is first enlarged by whole numbers with hard edges,
+        //           and only the remaining fraction is blended. Pixels stay crisp
+        //           and come out evenly sized.
+        const wxSize native=picture_pixels(state_.pal);
+        int kx=1,ky=1;
+        if(filter_==FilterCrisp-FilterSmooth) {
+            // Whole-number factors that fit; beyond 4 the blended remainder is
+            // already thinner than a screen pixel per C64 pixel edge.
+            kx=std::clamp(w/native.x,1,4);ky=std::clamp(h/native.y,1,4);
+        }
+        if(bitmap_frame_!=state_.frame||bitmap_pal_!=state_.pal||bitmap_kx_!=kx||bitmap_ky_!=ky||!frame_bitmap_.IsOk()) {
+            frame_bitmap_=wxBitmap(enlarged(image_of(*state_.frame,state_.pal),kx,ky));
+            bitmap_frame_=state_.frame;bitmap_pal_=state_.pal;bitmap_kx_=kx;bitmap_ky_=ky;
+        }
+        // The platform renderer does the stretch to the final size: resampling in
+        // software on every paint stalls the UI thread at fullscreen sizes.
         if(std::unique_ptr<wxGraphicsContext> gc{wxGraphicsContext::CreateFromUnknownDC(dc)}) {
-            // Settings > Smooth Scaling: blended like a TV picture, or every C64
-            // pixel a hard-edged block.
-            gc->SetInterpolationQuality(smooth_scaling_?wxINTERPOLATION_GOOD:wxINTERPOLATION_NONE);
+            gc->SetInterpolationQuality(filter_==FilterSharp-FilterSmooth?wxINTERPOLATION_NONE:wxINTERPOLATION_GOOD);
             gc->DrawBitmap(frame_bitmap_,(size.x-w)/2,(size.y-h)/2,w,h);
         } else {
             // Plain blit: always hard-edged.
@@ -509,9 +556,9 @@ public:
         }
 #endif
         if(id==Custom){custom_keys();return;}
-        if(id==SmoothScaling) {
-            smooth_scaling_=e.IsChecked();
-            wxConfigBase::Get()->Write("smooth_scaling",smooth_scaling_);
+        if(id>=FilterSmooth&&id<=FilterCrisp) {
+            filter_=id-FilterSmooth;
+            wxConfigBase::Get()->Write("scaling_filter",wxString(filter_names[filter_]));
             wxConfigBase::Get()->Flush();
             canvas_->Refresh(false);
             return;
@@ -638,10 +685,10 @@ public:
             else if(arg=="--monitor"||arg=="-monitor"){wxString value=wxString::FromUTF8(next());long number=0;if(!value.ToLong(&number)||number<1||number>32767){wxMessageBox("Monitor must be a positive number.","C64 Emulator");return false;}monitor_override=int(number);monitor_id_override.clear();}
             else if(arg=="--monitor-id"||arg=="-monitorid")monitor_id_override=next();
 #endif
-            else if(arg=="--smooth")scaling_override=1;else if(arg=="--sharp")scaling_override=0;
+            else if(arg=="--smooth")scaling_override=0;else if(arg=="--sharp")scaling_override=1;else if(arg=="--crisp")scaling_override=2;
             else if(arg=="--smoke-test")house_smoke=true;else if(arg=="--about")smoke_about=true;else if(arg=="--screenshot")smoke_screenshot=wxString::FromUTF8(next());
             else if(arg=="--smoke")smoke_output=next();else if(arg=="--silent")options.silent=true;else if(arg=="-cycle"||arg=="/cycle"||arg=="--cycle")options.cycle=true;
-            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [--smooth | --sharp] [FILE]\n\nTesting: --smoke-test [--about] [--screenshot PNG]","C64Emu");return false;}
+            else if(arg=="--help"){wxMessageBox("c64emu [--rom-dir PATH] [--data-dir PATH] [--config FILE] [--cycle] [--silent] [--smooth | --sharp | --crisp] [FILE]\n\nTesting: --smoke-test [--about] [--screenshot PNG]","C64Emu");return false;}
             else if(arg.StartsWith("-")){wxMessageBox("Unknown option: "+arg+"\nRun with --help for the list of options.","C64 Emulator",wxOK|wxICON_ERROR);return false;}
             else options.startup=arg.ToUTF8().data();}
         if(!options.startup.empty())options.startup=std::filesystem::absolute(std::filesystem::u8path(options.startup)).u8string();
