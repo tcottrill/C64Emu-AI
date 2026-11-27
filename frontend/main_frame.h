@@ -8,11 +8,13 @@
 //   main_frame_test.cpp     the test harnesses (--smoke and --smoke-test)
 #pragma once
 #include "gl_view.h"      // pulls in glew.h, which must precede wx's GL headers
+#include "drive_light.h"
 #include "launch_options.h"
 #include "tv_dialog.h"
 #include "worker.h"
 #include <wx/wx.h>
 #include <wx/glcanvas.h>
+#include <wx/wrapsizer.h>
 #include <atomic>
 #include <chrono>
 #include <map>
@@ -56,6 +58,7 @@ private:
     wxMenu* build_file_menu();
     wxMenu* build_settings_menu();
     void build_button_row();
+    void build_status_bar();
     void create_canvas();
     void bind_events();
 
@@ -76,7 +79,11 @@ private:
 
     // --- picture and window (main_frame_paint.cpp)
     static wxSize picture_size(int scale, bool pal);
+    int bar_height_for(int width);
     void size_window(int scale, bool pal);
+    void on_size(wxSizeEvent& event);
+    void place_drive_light();
+    void update_drive_light();
     void toggle_fullscreen();
     bool init_gl();
     void release_gl();
@@ -147,7 +154,12 @@ private:
 
     // Window.
     wxPanel* bar_ = nullptr;         // the button row; hidden in fullscreen
+    wxWrapSizer* row_ = nullptr;     // the buttons; wraps onto more lines when the picture is narrow
+    wxPanel* tail_ = nullptr;        // the Ko-fi cup and About, right-aligned when the row fits one line
     wxButton* pause_button_ = nullptr;
+    DriveLight* drive_light_ = nullptr;   // in the second status bar field
+    bool drive_led_seen_ = false;    // a snapshot reported the light on that no tick has shown yet
+    int drive_led_ticks_ = 0;        // ticks the light stays lit, so a brief flash is visible
     TvDialog* tv_dialog_ = nullptr;  // Settings > TV Settings; created on first use, a child of the frame
     wxTimer timer_{this};
     int scale_ = 0;

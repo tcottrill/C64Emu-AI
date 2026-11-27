@@ -166,7 +166,7 @@ set(sources
     frontend/main_frame.cpp frontend/main_frame_menu.cpp frontend/main_frame_paint.cpp
     frontend/main_frame_input.cpp frontend/main_frame_dialogs.cpp frontend/main_frame_test.cpp
     frontend/about.cpp frontend/image.cpp frontend/gl_view.cpp frontend/tv_dialog.cpp
-    frontend/tv_presets.cpp frontend/keyboard_dialog.cpp)
+    frontend/tv_presets.cpp frontend/keyboard_dialog.cpp frontend/drive_light.cpp)
 # PNGs compiled in as byte arrays: the app icon at 256 px (made by tools/make-icons.py),
 # which appIconImage scales for the window and About box, and the Ko-fi cup logo for the
 # Ko-fi button (the rest of the button is drawn).

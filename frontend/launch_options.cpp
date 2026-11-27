@@ -19,8 +19,9 @@ const char* const help_text =
     "--tv-preset: TV look, for this run only: N is 0 Good monitor, 1 Family TV, 2 Worn out; "
     "NAME is a preset you saved in TV Settings (the tv-presets folder). "
     "--tv-dialog: open TV Settings at start.\n\n"
-    "Testing: --smoke-test [--about] [--keyboard-dialog] [--screenshot PNG] [--smoke-ms N]\n"
-    "--keyboard-dialog: with --smoke-test, open Settings > Keyboard and capture it.";
+    "Testing: --smoke-test [--about] [--keyboard-dialog] [--drive-light N] [--screenshot PNG] [--smoke-ms N]\n"
+    "--keyboard-dialog: with --smoke-test, open Settings > Keyboard and capture it.\n"
+    "--drive-light N: with --smoke-test, show the drive light lit with track N.";
 
 ParseResult failure(const wxString& message, const wxString& title, long style) {
     ParseResult result;
@@ -123,6 +124,8 @@ ParseResult parse_command_line(const std::vector<wxString>& args, LaunchOptions&
             launch.tv_dialog_at_start = true;
         } else if (arg == "--keyboard-dialog") {
             launch.keyboard_dialog_at_start = true;
+        } else if (arg == "--drive-light") {
+            launch.drive_light_track = std::clamp(atoi(next().c_str()), 0, 99);
         } else if (arg == "--smoke-test") {
             launch.house_smoke = true;
         } else if (arg == "--about") {

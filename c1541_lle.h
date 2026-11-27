@@ -51,6 +51,17 @@ public:
     bool motor_on() const {   // VIA2 PB2 spindle (only meaningful when driven)
         return (via2.getORB() & via2.getDDRB() & 0x04) != 0;
     }
+    // The red activity LED: VIA2 PB3, lit when the DOS drives that pin high.
+    bool led_on() const {
+        return (via2.getORB() & via2.getDDRB() & 0x08) != 0;
+    }
+    // True if the LED was on at any tick since the last call; clears the flag. Sticky, because
+    // the UI samples once per displayed frame and a short flash must not be missed (warp).
+    bool take_led_seen() {
+        const bool seen = led_seen_;
+        led_seen_ = false;
+        return seen;
+    }
     // True while the DOS disk controller has work queued: a job code (bit 7
     // set) in the job queue at $00-$05. It covers seeks, header searches and
     // read retries, when the serial bus is silent but a load is still going on.
@@ -93,6 +104,7 @@ private:
     GCRDisk disk;             // GCR head model (surface under the R/W head)
     uint8_t last_step_phase = 0;   // PB0/PB1 stepper phase from previous tick
     bool    last_motor_state = false;  // for motor on->off edge (flush writes to file)
+    bool    led_seen_ = false;         // the LED was lit since take_led_seen() (see there)
 
     // Disk-change signalling: on mount, sequence the write-protect line (VIA2 PB4)
     // protected->no-disk->protected->settle so the DOS detects the swap and drops

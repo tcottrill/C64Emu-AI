@@ -19,7 +19,7 @@ wxIconBundle appIcons();
 void showAbout(wxWindow* parent);
 // The saved theme, for wxApp::SetAppearance before the first window is created.
 wxApp::Appearance savedAppearance();
-// The drawn "Support me on Ko-fi" button; opens ko-fi.com/timcottrill.
-wxWindow* makeKofiButton(wxWindow* parent);
+// The drawn "Support me on Ko-fi" button; opens ko-fi.com/timcottrill. compact: the cup logo alone.
+wxWindow* makeKofiButton(wxWindow* parent, bool compact = false);
 
 }

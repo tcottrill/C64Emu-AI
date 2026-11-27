@@ -29,6 +29,13 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 240; ++i) sys.run_frame();   // to READY
     dump(sys, "READY");
 
+    // The drive's red LED (VIA2 PB3) as the status bar's light sees it: a sticky flag set whenever
+    // the LED was on. Idle at READY it must be off. The boot may flash it, so drain, idle, check.
+    sys.bus.drive_lle.take_led_seen();
+    for (int i = 0; i < 120; ++i) sys.run_frame();
+    const bool led_idle_before = sys.bus.drive_lle.take_led_seen();
+    std::printf("LED idle at READY before the load: seen=%d now=%d\n", led_idle_before, sys.bus.drive_lle.led_on());
+
     // ML at $C000.  Default: LOAD"$",8 (directory, no seek, dest $0801).
     // With argv[3]=="file": LOAD"*",8,1 (first program, loads to its own address;
     // requires the drive to SEEK to the file's track -> validates the stepper).
@@ -58,8 +65,10 @@ int main(int argc, char** argv) {
     sys.cpu->set_pc(0xC000);
 
     bool done = false; int frame = 0;
+    bool led_during_load = false;
     for (; frame < 12000; ++frame) {
         sys.run_frame();
+        led_during_load |= sys.bus.drive_lle.take_led_seen();
         if (sys.bus.ram[0xFB] == 0xAA) { done = true; break; }
         if (frame == 200) dump(sys, "t=3s");
         if (frame == 1000) dump(sys, "t=16s");
@@ -82,5 +91,41 @@ int main(int argc, char** argv) {
     // Success heuristic: a real directory has loaded several bytes and contains text.
     bool ok = (n > 32);
     std::printf(ok ? "RESULT: directory loaded\n" : "RESULT: nothing/too little loaded\n");
+
+    // The light: off while idle, on during the load, off again once the DOS has gone idle.
+    sys.bus.drive_lle.take_led_seen();
+    for (int i = 0; i < 300; ++i) sys.run_frame();
+    const bool led_idle_after = sys.bus.drive_lle.take_led_seen();
+    std::printf("LED seen during the load: %d; idle 300 frames after it: seen=%d now=%d\n",
+        led_during_load, led_idle_after, sys.bus.drive_lle.led_on());
+    const bool led_ok = !led_idle_before && led_during_load && !led_idle_after;
+    std::printf(led_ok ? "RESULT: LLE drive LED ok (off, on during load, off again)\n"
+                       : "RESULT: LLE drive LED FAILED\n");
+    ok = ok && led_ok;
+
+    // The high-level drive has no LED: its flag is set when a serial trap serves a request. Run the
+    // same load again on the same machine through the HLE drive (no drive ROM involved).
+    sys.bus.drive_mode = C64Bus::DRIVE_HLE;
+    if (!sys.mount_d64(d64)) { std::printf("FAIL: HLE mount %s\n", d64.c_str()); return 2; }
+    sys.bus.disk.take_led_seen();
+    for (int i = 0; i < 60; ++i) sys.run_frame();
+    const bool hle_idle_before = sys.bus.disk.take_led_seen();
+    sys.bus.ram[0xFB] = 0;
+    sys.cpu->set_pc(0xC000);
+    bool hle_done = false;
+    bool hle_during = false;
+    for (int i = 0; i < 600 && !hle_done; ++i) {
+        sys.run_frame();
+        hle_during |= sys.bus.disk.take_led_seen();
+        hle_done = sys.bus.ram[0xFB] == 0xAA;
+    }
+    sys.bus.disk.take_led_seen();
+    for (int i = 0; i < 60; ++i) sys.run_frame();
+    const bool hle_idle_after = sys.bus.disk.take_led_seen();
+    std::printf("HLE load done=%d end=$%04X; activity flag: idle before=%d during=%d idle after=%d\n",
+        hle_done, sys.bus.ram[0xFC] | (sys.bus.ram[0xFD] << 8), hle_idle_before, hle_during, hle_idle_after);
+    const bool hle_ok = hle_done && !hle_idle_before && hle_during && !hle_idle_after;
+    std::printf(hle_ok ? "RESULT: HLE drive activity flag ok\n" : "RESULT: HLE drive activity flag FAILED\n");
+    ok = ok && hle_ok;
     return ok ? 0 : 1;
 }

@@ -71,7 +71,8 @@ void C1541::reset() {
     cpu_debt = 0;
     last_step_phase = 0;                 // match the reset VIA ORB (no stale stepper delta)
     last_motor_state = false;
-    disk_swap_cycles = 0;               // don't leave a swap mid-sequence across reset
+    led_seen_ = false;
+    disk_swap_cycles = 0;              // don't leave a swap mid-sequence across reset
     disk.set_track(18);                 // home the head deterministically (DOS re-bumps anyway)
     if (cpu) cpu->reset6502();          // reads reset vector from $FFFC/$FFFD (ROM)
     if (fiber_inited && drive_fiber) {  // restart the drive fiber with the reset CPU state
@@ -153,6 +154,7 @@ void C1541::tick() {
     // --- VIA2 disk mechanism (head/GCR read path) ---
     uint8_t pb2 = via2.getORB() & via2.getDDRB();   // only actively-driven pins
     bool motor = (pb2 & 0x04) != 0;                 // PB2 spindle motor
+    if (pb2 & 0x08) led_seen_ = true;               // PB3 activity LED
     uint8_t phase = pb2 & 0x03;                      // PB0,PB1 stepper phase
     if (phase != last_step_phase) {
         int d = (phase - last_step_phase) & 3;

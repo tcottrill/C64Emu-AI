@@ -51,6 +51,7 @@ writes the Windows `.ico` and the Linux icon sizes from it. Run it again when th
 - `worker.*`: the emulation thread, its commands and the published snapshot
 - `gl_view.*`: the picture as an OpenGL texture and the TV shader; `tv_dialog.*`, `tv_presets.*`: TV settings
 - `keyboard_dialog.*`: the Settings > Keyboard dialog; `file_kind.*`: what kind of file Open was given
+- `drive_light.*`: the drive light in the status bar
 - `about.cpp`, `image.cpp`, `ui.h`: the About box, icons and Ko-fi button shared with the other house apps
 
 ## Run and data
@@ -130,6 +131,10 @@ Bindings=27:64,112:5
 ```
 
 `Bindings` lists only the changed keys as `virtual-key:action` pairs (action 0 none, 1..64 a C64 key, 101..164 the same with SHIFT, 200 RESTORE); malformed pairs are ignored. `--smoke-test --keyboard-dialog` opens the dialog for a screenshot.
+
+## Window size and the drive light
+
+The window's client width equals the picture's width at every scale (1x to 4x, NTSC and PAL), so the picture never sits between black bars. The button row is a `wxWrapSizer`: when the picture is narrower than the buttons the row wraps onto further lines and the window grows by that height (`MainFrame::bar_height_for`, `size_window`); the Ko-fi button is only the cup logo (`makeKofiButton(parent, true)`, the full-text form is still there). The Ko-fi cup and About share one panel at the end of the row that is widened to fill the line, so they sit at the right edge when everything fits on one line and flow left behind the buttons when it wraps. A window resized by hand keeps the picture's shape and may show bars again. `--smoke` now requires the canvas to be exactly the picture size, also after fullscreen. The status bar's second field holds `DriveLight` (`drive_light.*`): a red LED and the track, like the light on a 1541. With the low-level drive it follows the real LED (VIA2 port B bit 3) and shows the head's track as `T18`; with the high-level drive it lights whenever a serial trap serves a request and shows no track. Both drives keep a sticky "was on since the last look" flag (`take_led_seen`), because the UI samples once per frame and warp runs many emulated frames in between; the light then stays on for at least 3 UI ticks. `--smoke-test --drive-light N` shows it lit at track N for a screenshot.
 
 ## Follow-up GUI parity audit
 

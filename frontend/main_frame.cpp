@@ -96,6 +96,7 @@ void MainFrame::bind_events() {
     Bind(wxEVT_DROP_FILES, &MainFrame::dropped, this);
     canvas_->Bind(wxEVT_DROP_FILES, &MainFrame::dropped, this);
     canvas_->Bind(wxEVT_PAINT, [this](wxPaintEvent&) { paint(); });
+    Bind(wxEVT_SIZE, &MainFrame::on_size, this);
     canvas_->Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
         update_mouse_clip();
         canvas_->Refresh(false);
@@ -146,6 +147,8 @@ void MainFrame::present() {
         return;              // tick() owns shutdown handling
     }
     state_ = std::move(latest);
+    // A frame can be presented between two ticks: do not lose a flash that only this snapshot has.
+    drive_led_seen_ = drive_led_seen_ || state_.drive_led;
     canvas_->Refresh(false);
 }
 
@@ -163,6 +166,7 @@ void MainFrame::show_notice_box(const std::string& text) {
 
 void MainFrame::tick(wxTimerEvent&) {
     state_ = worker_.snapshot();
+    drive_led_seen_ = drive_led_seen_ || state_.drive_led;
     // The timer keeps firing inside a modal dialog's event loop. Shutdown
     // waits for the dialog to close: destroying the frame under it is not safe.
     if (state_.done && modal_) {
@@ -209,6 +213,7 @@ void MainFrame::tick(wxTimerEvent&) {
     SetStatusText(wxString::Format("%s | %s | %s | %llu frames", state_.pal ? "PAL" : "NTSC",
                                    state_.lle ? "1541" : "HLE", run_state,
                                    static_cast<unsigned long long>(state_.frames)));
+    update_drive_light();    // also while a dialog is open: the timer keeps running
     canvas_->Refresh(false);
     // One dialog at a time: a nested tick must not open another message
     // box, or re-enter the smoke sequence, while a dialog is up.

@@ -28,6 +28,7 @@ struct LaunchOptions {
     wxString smoke_screenshot;            // --screenshot PNG
     bool tv_dialog_at_start = false;      // --tv-dialog: open the TV settings at start
     bool keyboard_dialog_at_start = false;  // --keyboard-dialog: open Keyboard settings once the worker is ready
+    int drive_light_track = -1;           // --drive-light N (with --smoke-test): show the light lit at track N
 
     // This run only, nothing saved.
     int screen_type_override = -1;        // --smooth / --sharp / --crisp / --tv: a ScreenType, or -1

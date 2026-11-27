@@ -261,6 +261,8 @@ void Worker::run(Options options) {
             state.frames = App_FrameCount();
             state.warp = App_WarpActive();
             state.basic_ready = App_BasicReady();
+            state.drive_led = App_TakeDriveLed();   // once per loop: it clears the drive's sticky flag
+            state.drive_track = App_DriveTrack();
             state.keyboard_released = App_KeyboardReleased();
             const bool new_frame = !state.frame || (!state.paused && due);
             if (new_frame) {

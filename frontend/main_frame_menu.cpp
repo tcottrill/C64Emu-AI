@@ -87,29 +87,58 @@ void MainFrame::build_menu_bar() {
     shortcuts[2].Set(wxACCEL_ALT, WXK_RETURN, Fullscreen);
     shortcuts[3].Set(wxACCEL_NORMAL, WXK_F11, Warp);
     SetAcceleratorTable(wxAcceleratorTable(4, shortcuts));
-    CreateStatusBar();
+    build_status_bar();
 }
 
-// House layout: one row of plain native buttons for the everyday actions, with
-// the Ko-fi button and About at the far right. The menu bar keeps the settings.
+// Two fields: the text (it takes what is left) and the drive light at the right end.
+void MainFrame::build_status_bar() {
+    CreateStatusBar(2);
+    drive_light_ = new DriveLight(GetStatusBar());
+    const int widths[2] = {-1, drive_light_->GetBestSize().x};
+    SetStatusWidths(2, widths);
+    // A control in a status bar follows its field: place it again whenever the bar is resized.
+    GetStatusBar()->Bind(wxEVT_SIZE, [this](wxSizeEvent& event) {
+        place_drive_light();
+        event.Skip();
+    });
+    place_drive_light();
+}
+
+void MainFrame::place_drive_light() {
+    wxRect field;
+    if (drive_light_ && GetStatusBar()->GetFieldRect(1, field)) {
+        drive_light_->SetSize(field);
+    }
+}
+
+// House layout: one row of plain native buttons for the everyday actions, with the Ko-fi cup and
+// About at the far right. The menu bar keeps the settings. The row wraps onto further lines when
+// the window (as wide as the picture) is narrower than the buttons; size_window sets its height.
 void MainFrame::build_button_row() {
+    const int gap = FromDIP(3);          // each item has this on every side: 6 DIP between neighbours
     bar_ = new wxPanel(this);
-    auto row = new wxBoxSizer(wxHORIZONTAL);
-    auto add = [&](const wxString& label, int id) {
-        auto button = new wxButton(bar_, id, label);
-        row->Add(button, 0, (row->GetItemCount() ? wxLEFT : 0) | wxALIGN_CENTER_VERTICAL, FromDIP(6));
+    row_ = new wxWrapSizer(wxHORIZONTAL, wxREMOVE_LEADING_SPACES);
+    auto add = [&](wxWindow* parent, wxSizer* to, const wxString& label, int id) {
+        auto button = new wxButton(parent, id, label);
+        to->Add(button, 0, wxALL | wxALIGN_CENTER_VERTICAL, gap);
         return button;
     };
-    add("Open...", Open);
-    add("Reset", Reset);
-    pause_button_ = add("Pause", Pause);
-    add("Screenshot...", Shot);
-    add("Quit", wxID_EXIT);
-    row->AddStretchSpacer();
-    row->Add(makeKofiButton(bar_), 0, wxLEFT | wxALIGN_CENTER_VERTICAL, FromDIP(12));
-    add("About", wxID_ABOUT);
+    add(bar_, row_, "Open...", Open);
+    add(bar_, row_, "Reset", Reset);
+    pause_button_ = add(bar_, row_, "Pause", Pause);
+    add(bar_, row_, "Screenshot...", Shot);
+    add(bar_, row_, "Quit", wxID_EXIT);
+    // A wrap sizer has no stretch spacer. The cup and About live in one panel at the end of the row,
+    // and bar_height_for widens that panel to fill the line, so they sit at its right edge.
+    tail_ = new wxPanel(bar_);
+    auto tail_box = new wxBoxSizer(wxHORIZONTAL);
+    tail_box->AddStretchSpacer();
+    tail_box->Add(makeKofiButton(tail_, true), 0, wxALL | wxALIGN_CENTER_VERTICAL, gap);
+    add(tail_, tail_box, "About", wxID_ABOUT);
+    tail_->SetSizer(tail_box);
+    row_->Add(tail_, 0, wxALL | wxALIGN_CENTER_VERTICAL, gap);
     auto bar_box = new wxBoxSizer(wxVERTICAL);
-    bar_box->Add(row, 0, wxALL | wxEXPAND, FromDIP(6));
+    bar_box->Add(row_, 0, wxALL | wxEXPAND, gap);
     bar_->SetSizer(bar_box);
     bar_->Bind(wxEVT_BUTTON, &MainFrame::on_button, this);
 }

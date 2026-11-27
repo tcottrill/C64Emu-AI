@@ -82,6 +82,12 @@ bool C1541HLE::is_mounted() const { return has_disk; }
 // -----------------------------------------------------------------------------
 
 bool C1541HLE::check_traps() {
+    const bool served = dispatch_traps();
+    if (served) led_seen_ = true;     // a handler only returns true for a request it answered
+    return served;
+}
+
+bool C1541HLE::dispatch_traps() {
     if (!bus || !bus->cpu) return false;
     uint16_t pc = bus->cpu->get_pc();
 

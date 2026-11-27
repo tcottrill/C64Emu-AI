@@ -56,6 +56,8 @@ bool App_GetWarpOnDisk();
 void App_SetDriveMode(bool lle);   // switch drive + re-mount current disk + persist
 bool App_IsDriveLLE();             // is the low-level drive active?
 bool App_DriveLLEAvailable();      // is the dos1541 ROM loaded (LLE possible)?
+bool App_TakeDriveLed();           // was the active drive's light on at any time since the last call?
+int  App_DriveTrack();             // the head's track (low-level drive); 0 when unknown or high-level
 
 // Input
 void App_KeyCallback(int vk_key, int scancode, int action, int mods);

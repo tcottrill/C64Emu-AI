@@ -65,6 +65,7 @@ class KofiButton : public wxControl {
  wxImage cup;
  wxBitmap cupBitmap;
  int cupHeight = 0;
+ bool compact = false;   // only the cup, no label (the main window's narrow button row)
  wxFont labelFont() const { return GetFont().Bold(); }
  int height() const { return FromDIP(30); }
  bool dark() const { return GetParent()->GetBackgroundColour().GetLuminance() < 0.5; }
@@ -93,15 +94,18 @@ class KofiButton : public wxControl {
    cupBitmap = wxBitmap(cup.Scale(int(std::lround(cup.GetWidth() * double(ch) / cup.GetHeight())), ch, wxIMAGE_QUALITY_HIGH));
    cupHeight = ch;
   }
-  const int x = int(std::lround(h * 0.3));
+  const int cupWidth = cupBitmap.IsOk() ? cupBitmap.GetWidth() : 0;
+  const int x = compact ? (r.width - cupWidth) / 2 : int(std::lround(h * 0.3));
   if (cupBitmap.IsOk()) dc.DrawBitmap(cupBitmap, x, (h - cupBitmap.GetHeight()) / 2, true);
+  if (compact) return;
   dc.SetFont(labelFont());
   dc.SetTextForeground(isDark ? *wxWHITE : wxColour(32, 32, 32));
   const auto text = dc.GetTextExtent(GetLabel());
   dc.DrawText(GetLabel(), x + (cupBitmap.IsOk() ? cupBitmap.GetWidth() : 0) + int(std::lround(h * 0.22)), (h - text.y) / 2);
  }
 public:
- explicit KofiButton(wxWindow* parent) : wxControl(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+ explicit KofiButton(wxWindow* parent, bool compactForm = false)
+  : wxControl(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE), compact(compactForm)
  {
   if (!wxImage::FindHandler(wxBITMAP_TYPE_PNG)) wxImage::AddHandler(new wxPNGHandler);
   wxMemoryInputStream in(kofiCup, sizeof kofiCup);
@@ -137,6 +141,7 @@ protected:
   const wxFont font = labelFont();
   GetTextExtent(GetLabel(), &w, &h, nullptr, nullptr, &font);
   const int cupWidth = cup.IsOk() ? int(std::lround(cup.GetWidth() * H * 0.58 / cup.GetHeight())) : 0;
+  if (compact) return wxSize(cupWidth + int(std::lround(H * 0.6)), H);
   return wxSize(int(std::lround(H * 0.3)) + cupWidth + int(std::lround(H * 0.22)) + w + int(std::lround(H * 0.45)), H);
  }
 };
@@ -145,10 +150,11 @@ protected:
 
 wxApp::Appearance savedAppearance() { return appearance(savedTheme()); }
 
-wxWindow* makeKofiButton(wxWindow* parent)
+wxWindow* makeKofiButton(wxWindow* parent, bool compact)
 {
- auto kofi = new KofiButton(parent);
- kofi->SetToolTip("Support C64Emu on Ko-fi (opens ko-fi.com/timcottrill in your browser)");
+ auto kofi = new KofiButton(parent, compact);
+ kofi->SetToolTip(compact ? "Support me on Ko-fi (opens ko-fi.com/timcottrill in your browser)"
+                          : "Support C64Emu on Ko-fi (opens ko-fi.com/timcottrill in your browser)");
  kofi->Bind(wxEVT_BUTTON, [](wxCommandEvent&) { wxLaunchDefaultBrowser(kofiPage); });
  return kofi;
 }

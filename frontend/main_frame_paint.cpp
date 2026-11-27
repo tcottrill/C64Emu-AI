@@ -50,13 +50,72 @@ wxSize MainFrame::picture_size(int scale, bool pal) {
     return wxSize(int(frame_width * aspect * scale), (pal ? frame_height : frame_height - 2 * ntsc_crop_rows) * scale);
 }
 
+// The height the button row needs when it is laid out at the given width. wx wraps the row's
+// buttons to that width, so the answer is what its own layout used. The Ko-fi cup and About are
+// kept at the right edge by widening their panel to the room the buttons leave on a single line.
+int MainFrame::bar_height_for(int width) {
+    const int gap = FromDIP(3);
+    const int avail = std::max(1, width - 2 * gap);
+    int others = 0;
+    for (wxSizerItem* item : row_->GetChildren()) {
+        if (item->GetWindow() != tail_) {
+            others += item->CalcMin().x;
+        }
+    }
+    const int natural = tail_->GetSizer()->CalcMin().x;
+    const int room = avail - others - 2 * gap;
+    tail_->SetMinSize(wxSize(room >= natural ? room : natural, -1));
+    // Lay the bar out at that width and a height no row count can exceed, then read the rows' height.
+    // The bar goes back to its size afterwards: the frame's own layout decides it.
+    const wxSize before = bar_->GetSize();
+    row_->InformFirstDirection(wxHORIZONTAL, avail, -1);
+    bar_->SetSize(width, 4096);
+    bar_->Layout();
+    const int height = row_->CalcMin().y + 2 * gap;
+    bar_->SetSize(before);
+    return height;
+}
+
+// The window is as wide as the picture: no black bars beside it, whatever the scale. The button row
+// wraps onto as many lines as that width needs, and the window is that much taller.
 void MainFrame::size_window(int scale, bool pal) {
-    // The canvas gets exactly the picture; the button row sets the least width,
-    // so at small scales the picture is centred in a wider canvas (see paint()).
-    GetSizer()->SetItemMinSize(canvas_, picture_size(scale, pal));
+    const wxSize picture = picture_size(scale, pal);
+    bar_->SetMinSize(wxSize(1, bar_height_for(picture.x)));
+    GetSizer()->SetItemMinSize(canvas_, picture);
     // wxFrame's client size already excludes its status/menu bars.
     SetClientSize(GetSizer()->ComputeFittingClientSize(this));
     Layout();
+}
+
+// A window resized by hand wraps the button row differently: give the row the height it then needs.
+// The picture keeps its shape in the canvas, so a window of another shape gets bars again.
+void MainFrame::on_size(wxSizeEvent& event) {
+    if (bar_ && !IsFullScreen() && !IsIconized()) {
+        const int height = bar_height_for(GetClientSize().x);
+        if (height != bar_->GetMinSize().y) {
+            bar_->SetMinSize(wxSize(1, height));
+        }
+    }
+    event.Skip();
+}
+
+// The light fills the status bar's second field.
+void MainFrame::update_drive_light() {
+    if (launch_.house_smoke && launch_.drive_light_track >= 0) {
+        drive_light_->set(true, launch_.drive_light_track);   // --drive-light: a lit light for the screenshot
+        return;
+    }
+    // A flash shorter than a tick still shows: the light then stays on for a few ticks.
+    constexpr int lit_ticks = 3;
+    if (drive_led_seen_) {
+        drive_led_seen_ = false;
+        drive_led_ticks_ = lit_ticks;
+    }
+    const bool lit = drive_led_ticks_ > 0;
+    if (lit) {
+        --drive_led_ticks_;
+    }
+    drive_light_->set(lit, state_.drive_track);
 }
 
 void MainFrame::toggle_fullscreen() {

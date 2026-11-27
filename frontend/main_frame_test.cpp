@@ -125,9 +125,9 @@ void MainFrame::smoke_report() {
     Layout();
     const wxSize expected = picture_size(2, state_.pal);
     bool ok = parity_ok_ && state_.frames == paused_frames_ && state_.loaded && state_.frame && state_.error.empty()
-              // The picture height is exact; the button row may make the canvas wider.
-              && !IsFullScreen() && canvas_->GetClientSize().y == expected.y
-              && canvas_->GetClientSize().x >= expected.x;
+              // The canvas is exactly the picture: the window follows the picture width and the button
+              // row wraps to it, also after fullscreen.
+              && !IsFullScreen() && canvas_->GetClientSize() == expected;
     if (state_.frame) {
         ok = image_of(*state_.frame, state_.pal).SaveFile(wxString::FromUTF8(launch_.smoke_output + ".png"),
                                                           wxBITMAP_TYPE_PNG) && ok;

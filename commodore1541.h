@@ -30,7 +30,18 @@ public:
     // Checks PC and traps High-level Load/Save OR Low-level IEC routines
     bool check_traps();
 
+    // True if a serial trap served a request since the last call; clears the flag. The high-level
+    // drive has no LED, so this is its "activity" for the status bar light.
+    bool take_led_seen() {
+        const bool seen = led_seen_;
+        led_seen_ = false;
+        return seen;
+    }
+
 private:
+    bool dispatch_traps();      // check_traps without the activity flag
+    bool led_seen_ = false;
+
     C64Bus* bus = nullptr;
     std::vector<uint8_t> disk_data;
     bool has_disk = false;

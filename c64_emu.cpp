@@ -222,6 +222,22 @@ static std::string g_mounted_disk;     // last mounted .d64 (re-mounted on mode 
 bool App_DriveLLEAvailable() { return g_c64 && g_c64->bus.drive_lle.rom_loaded(); }
 bool App_IsDriveLLE()        { return g_c64 && g_c64->bus.drive_mode == C64Bus::DRIVE_LLE; }
 
+// Both drives keep a sticky flag, so the idle one is drained too: a flash that happened
+// before a mode switch must not light the other drive's light afterwards.
+bool App_TakeDriveLed()
+{
+	if (!g_c64) return false;
+	const bool lle = g_c64->bus.drive_lle.take_led_seen();
+	const bool hle = g_c64->bus.disk.take_led_seen();
+	return g_c64->bus.drive_mode == C64Bus::DRIVE_LLE ? lle : hle;
+}
+
+int App_DriveTrack()
+{
+	if (!g_c64 || g_c64->bus.drive_mode != C64Bus::DRIVE_LLE) return 0;
+	return g_c64->bus.drive_lle.disk_track();
+}
+
 void App_SetDriveMode(bool lle)
 {
 	if (!g_c64) return;

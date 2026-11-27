@@ -60,6 +60,8 @@ struct Snapshot {
     bool lle = false;
     bool lle_available = false;
     bool warp = false;
+    bool drive_led = false;           // the drive's light was on since the previous loop
+    int drive_track = 0;              // the head's track; 0 when unknown (high-level drive)
     int scale = 3;
     int port = 2;
     int scheme = 2;

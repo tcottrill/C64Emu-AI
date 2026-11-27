@@ -1,6 +1,11 @@
 ## C64Emu - Windows/Linux frontend, bit-level 1541 and review fixes (2026-11-26)
 
 ### Frontend and platform
+- The window is exactly as wide as the picture at every scale, with no black bars beside it: the button row
+  wraps onto more lines when the picture is narrower than the buttons, and the Ko-fi button is just the cup
+- A disk drive light at the right end of the status bar, like the LED on a 1541: with the low-level drive it
+  follows the drive's real LED and shows the head's track (T18); with the high-level drive it lights while
+  the drive serves a request. Brief flashes stay visible, also in warp
 - Game controllers: a new small pad layer (host/input/padin.h; XInput on Windows, evdev on Linux) replaces the
   old joystick code. The D-pad or the left stick steers, any face button or a trigger fires; the first pad
   drives the selected joystick port, the second pad the other one
