@@ -35,6 +35,24 @@ what the window draws, and exits. CTest runs it as `smoke_test`.
 The app icon comes from `packaging/icons/c64emu.png`; `tools/make-icons.py` (needs Pillow)
 writes the Windows `.ico` and the Linux icon sizes from it. Run it again when the artwork changes.
 
+## Source layout
+
+`frontend/`, all in namespace `frontend`:
+
+- `app.cpp`: the `wxApp` (start-up order, exit code, timer resolution)
+- `launch_options.*`: the command line and start-up settings as one struct; parsing, data folder, ini
+- `key_input.*`: wx key event to the program's key number (Windows virtual-key codes, named)
+- `main_frame.h`: the `MainFrame` class; `main_frame.cpp`: construction, shutdown, the 16 ms tick
+- `main_frame_menu.cpp`: menu bar, button row, menu and button commands, startup-monitor menu
+- `main_frame_paint.cpp`: OpenGL canvas, painting, window size, fullscreen
+- `main_frame_input.cpp`: keys, mouse capture, focus and pause logic, drag and drop, Windows messages
+- `main_frame_dialogs.cpp`: TV settings, About, Keyboard, joystick keys and Open dialogs
+- `main_frame_test.cpp`: the `--smoke` and `--smoke-test` harnesses, apart from production code
+- `worker.*`: the emulation thread, its commands and the published snapshot
+- `gl_view.*`: the picture as an OpenGL texture and the TV shader; `tv_dialog.*`, `tv_presets.*`: TV settings
+- `keyboard_dialog.*`: the Settings > Keyboard dialog; `file_kind.*`: what kind of file Open was given
+- `about.cpp`, `image.cpp`, `ui.h`: the About box, icons and Ko-fi button shared with the other house apps
+
 ## Run and data
 
 ```

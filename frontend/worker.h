@@ -1,3 +1,5 @@
+// The emulation thread: runs the C64 at its own pace, takes commands from the window and
+// publishes a Snapshot of its state after every step.
 #pragma once
 #include "c64_emu.h"
 #include <array>
@@ -11,32 +13,81 @@
 #include <thread>
 
 namespace frontend {
-enum class Action { Stop, Key, Release, Active, Pause, Reset, Cart, Eject, Prg, Disk, Pal, Drive, Port, Scheme, Custom, Scale, Warp, Monitor, Roms, Open,
-               Keyboard };   // value: keyboard layout (c64keymap::KeyboardMode), path: serialized key overrides
+
+enum class Action {
+    Stop,
+    Key,
+    Release,
+    Active,
+    Pause,
+    Reset,
+    Cart,
+    Eject,
+    Prg,
+    Disk,
+    Pal,
+    Drive,
+    Port,
+    Scheme,
+    Custom,
+    Scale,
+    Warp,
+    Monitor,
+    Roms,
+    Open,
+    Keyboard,   // value: keyboard layout (c64keymap::KeyboardMode), path: serialized key overrides
+};
+
 struct Command {
     Action action;
-    int value=0, extra=0;
+    int value = 0;
+    int extra = 0;
     std::string path;
     JoystickKeyConfig keys{};
 };
-struct Frame { std::array<uint32_t, C64_SCREEN_WIDTH*C64_SCREEN_HEIGHT> pixels{}; };
+
+struct Frame {
+    std::array<uint32_t, C64_SCREEN_WIDTH * C64_SCREEN_HEIGHT> pixels{};
+};
+
 struct Snapshot {
-    bool ready=false, done=false, loaded=false, basic_ready=false, paused=false, pal=false, lle=false, lle_available=false, warp=false;
-    int scale=3, port=2, scheme=2;
-    int keyboard_mode=0;              // c64keymap::KeyboardMode
+    bool ready = false;
+    bool done = false;
+    bool loaded = false;
+    bool basic_ready = false;
+    bool paused = false;
+    bool pal = false;
+    bool lle = false;
+    bool lle_available = false;
+    bool warp = false;
+    int scale = 3;
+    int port = 2;
+    int scheme = 2;
+    int keyboard_mode = 0;            // c64keymap::KeyboardMode
     std::string key_bindings;         // serialized key overrides (c64keymap::serialize_bindings)
-    bool keyboard_released=true;
-    uint64_t frames=0, revision=0, error_revision=0;
+    bool keyboard_released = true;
+    uint64_t frames = 0;
+    uint64_t revision = 0;
+    uint64_t error_revision = 0;
     JoystickKeyConfig keys{};
     std::shared_ptr<const Frame> frame;
     std::string error;
     std::string notice;
-    uint64_t notice_revision=0;
+    uint64_t notice_revision = 0;
     std::string roms;                 // ROM folder in use (UTF-8)
 };
+
 // roms_explicit: the ROM folder came from the command line and overrides the
 // folder saved in the ini.
-struct Options { std::string roms, config, startup; bool cycle=false, silent=false, roms_explicit=false; };
+struct Options {
+    std::string roms;
+    std::string config;
+    std::string startup;
+    bool cycle = false;
+    bool silent = false;
+    bool roms_explicit = false;
+};
+
 class Worker {
 public:
     ~Worker();
@@ -47,6 +98,7 @@ public:
     // Called on the worker thread after each newly published frame. Set it
     // before start(); it must only hand off to the UI thread.
     std::function<void()> on_frame;
+
 private:
     void run(Options options);
     std::mutex mutex_;
@@ -56,4 +108,5 @@ private:
     std::thread thread_;
     std::atomic<bool> stop_{false};
 };
+
 }

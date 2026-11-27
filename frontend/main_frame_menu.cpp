@@ -1,0 +1,350 @@
+// MainFrame: the menu bar, the button row, the menu and button commands, and the
+// Windows startup-monitor menu.
+#include "main_frame.h"
+#include "ui.h"
+#include <wx/config.h>
+#include <wx/dirdlg.h>
+#include <wx/filedlg.h>
+
+namespace frontend {
+
+wxMenu* MainFrame::build_file_menu() {
+    auto file = new wxMenu;
+    file->Append(Open, "&Open...\tCtrl+O");
+    file->AppendSeparator();
+    file->Append(Cart, "Load &Cart...");
+    file->Append(Eject, "&Eject Cart");
+    file->Append(Prg, "Load &PRG...");
+    file->Append(Disk, "Load &Disk...");
+    file->AppendSeparator();
+    file->Append(RomDir, "Set R&OM Folder...");
+    file->AppendSeparator();
+    file->Append(Reset, "&Reset");
+    file->AppendCheckItem(Pause, "&Pause");
+    file->Append(Shot, "Save &Screenshot...");
+    file->AppendSeparator();
+    file->Append(wxID_EXIT, "E&xit");
+    return file;
+}
+
+wxMenu* MainFrame::build_settings_menu() {
+    auto settings = new wxMenu;
+    settings->AppendRadioItem(Ntsc, "&NTSC Video");
+    settings->AppendRadioItem(Pal, "&PAL Video");
+    auto drive = new wxMenu;
+    drive->AppendRadioItem(Lle, "&Low-level (1541)");
+    drive->AppendRadioItem(Hle, "&High-level (HLE)");
+    settings->AppendSubMenu(drive, "&Drive");
+    auto scale = new wxMenu;
+    for (int i = 0; i < 4; ++i) {
+        scale->AppendRadioItem(Scale1 + i, wxString::Format("%dx", i + 1));
+    }
+    settings->AppendSubMenu(scale, "&Scale");
+    auto port = new wxMenu;
+    port->AppendRadioItem(Port1, "Port &1");
+    port->AppendRadioItem(Port2, "Port &2");
+    settings->AppendSubMenu(port, "Joystick &Port");
+    auto keys = new wxMenu;
+    keys->AppendRadioItem(Arrows, "&Arrows + RCtrl");
+    keys->AppendRadioItem(Wasd, "&WASD + Space");
+    keys->AppendRadioItem(Numpad, "&Numpad");
+    keys->AppendRadioItem(Custom, "&Custom...");
+    settings->AppendSubMenu(keys, "Joystick &Keys");
+    settings->Append(KeyboardSettings, "&Keyboard...");
+    settings->Append(Fullscreen, "Toggle &Fullscreen\tAlt+Enter");
+    settings->Append(Warp, "Toggle &Warp\tF11");
+    auto filter = new wxMenu;
+    filter->AppendRadioItem(FilterSmooth, "S&mooth");
+    filter->AppendRadioItem(FilterSharp, "&Sharp (hard pixel edges)");
+    filter->AppendRadioItem(FilterCrisp, "&Crisp (whole-number enlargement, then smoothed)");
+    filter->AppendRadioItem(FilterTv, "&TV (composite: soft, with colour fringing)");
+    filter->Check(FilterSmooth + filter_, true);
+    settings->AppendSubMenu(filter, "Scree&n Type");
+    settings->Append(TvSettings, "&TV Settings...");
+    settings->AppendSeparator();
+    settings->AppendCheckItem(PauseInactive, "Pause When &Inactive")->Check(pause_inactive_);
+    settings->AppendCheckItem(CaptureClick, "&Capture Mouse on Click (F10 releases)")->Check(capture_on_click_);
+#ifdef __WXMSW__
+    monitor_menu_ = new wxMenu;
+    settings->AppendSubMenu(monitor_menu_, "Startup &Monitor");
+    selected_monitor_ = monsel::Select(launch_.starting_monitor, launch_.starting_monitor_id);
+    refresh_monitors();
+#endif
+    return settings;
+}
+
+void MainFrame::build_menu_bar() {
+    auto bar = new wxMenuBar;
+    bar->Append(build_file_menu(), "&File");
+    bar->Append(build_settings_menu(), "&Settings");
+    auto help = new wxMenu;
+    help->Append(wxID_ABOUT, "&About...");
+    bar->Append(help, "&Help");
+    SetMenuBar(bar);
+    wxAcceleratorEntry shortcuts[4];
+    shortcuts[0].Set(wxACCEL_ALT, '/', wxID_ABOUT);
+    shortcuts[1].Set(wxACCEL_ALT | wxACCEL_SHIFT, '/', wxID_ABOUT);
+    shortcuts[2].Set(wxACCEL_ALT, WXK_RETURN, Fullscreen);
+    shortcuts[3].Set(wxACCEL_NORMAL, WXK_F11, Warp);
+    SetAcceleratorTable(wxAcceleratorTable(4, shortcuts));
+    CreateStatusBar();
+}
+
+// House layout: one row of plain native buttons for the everyday actions, with
+// the Ko-fi button and About at the far right. The menu bar keeps the settings.
+void MainFrame::build_button_row() {
+    bar_ = new wxPanel(this);
+    auto row = new wxBoxSizer(wxHORIZONTAL);
+    auto add = [&](const wxString& label, int id) {
+        auto button = new wxButton(bar_, id, label);
+        row->Add(button, 0, (row->GetItemCount() ? wxLEFT : 0) | wxALIGN_CENTER_VERTICAL, FromDIP(6));
+        return button;
+    };
+    add("Open...", Open);
+    add("Reset", Reset);
+    pause_button_ = add("Pause", Pause);
+    add("Screenshot...", Shot);
+    add("Quit", wxID_EXIT);
+    row->AddStretchSpacer();
+    row->Add(makeKofiButton(bar_), 0, wxLEFT | wxALIGN_CENTER_VERTICAL, FromDIP(12));
+    add("About", wxID_ABOUT);
+    auto bar_box = new wxBoxSizer(wxVERTICAL);
+    bar_box->Add(row, 0, wxALL | wxEXPAND, FromDIP(6));
+    bar_->SetSizer(bar_box);
+    bar_->Bind(wxEVT_BUTTON, &MainFrame::on_button, this);
+}
+
+// A button click is the same command as its menu item. The keyboard goes back
+// to the C64 afterwards: a focused button would swallow Space and Return.
+void MainFrame::on_button(wxCommandEvent& event) {
+    if (event.GetId() == Pause) {
+        set_manual_pause(!manual_pause_);
+    } else {
+        on_command(event);
+    }
+    if (!closing_ && !IsBeingDeleted()) {
+        canvas_->SetFocus();
+    }
+}
+
+void MainFrame::on_command(wxCommandEvent& event) {
+    int id = event.GetId();
+    if (closing_) {
+        return;
+    }
+    if (id == Open) {
+        open_file();
+        return;
+    }
+    if (id == wxID_EXIT) {
+        Close();
+        return;
+    }
+    if (id == Fullscreen) {
+        toggle_fullscreen();
+        return;
+    }
+    if (id == wxID_ABOUT) {
+        show_about();
+        return;
+    }
+#ifdef __WXMSW__
+    auto monitor = monitor_items_.find(id);
+    if (monitor != monitor_items_.end()) {
+        select_monitor(monitor->second);
+        return;
+    }
+#endif
+    if (id == Custom) {
+        custom_keys();
+        return;
+    }
+    if (id == TvSettings) {
+        show_tv_dialog();
+        return;
+    }
+    if (id == KeyboardSettings) {
+        show_keyboard_dialog();
+        return;
+    }
+    if (id >= FilterSmooth && id <= FilterTv) {
+        choose_screen_type(id);
+        return;
+    }
+    if (id == PauseInactive || id == CaptureClick) {
+        toggle_window_option(id, event.IsChecked());
+        return;
+    }
+    if (id == RomDir) {
+        choose_rom_folder();
+        return;
+    }
+    if (id == Cart || id == Prg || id == Disk || id == Shot) {
+        load_or_save_file(id);
+        return;
+    }
+    if (id >= Scale1 && id <= Scale4) {
+        worker_.post({Action::Scale, id - Scale1 + 1});
+        return;
+    }
+    if (id >= Arrows && id <= Numpad) {
+        worker_.post({Action::Scheme, id - Arrows});
+        return;
+    }
+    switch (id) {
+    case Reset:
+        worker_.post({Action::Reset});
+        break;
+    case Eject:
+        worker_.post({Action::Eject});
+        break;
+    case Pause:
+        set_manual_pause(event.IsChecked());
+        break;
+    case Pal:
+    case Ntsc:
+        worker_.post({Action::Pal, id == Pal});
+        break;
+    case Lle:
+    case Hle:
+        worker_.post({Action::Drive, id == Lle});
+        break;
+    case Port1:
+    case Port2:
+        worker_.post({Action::Port, id == Port1 ? 1 : 2});
+        break;
+    case Warp:
+        worker_.post({Action::Warp});
+        break;
+    }
+}
+
+void MainFrame::choose_screen_type(int id) {
+    filter_ = id - FilterSmooth;
+    wxConfigBase::Get()->Write("scaling_filter", wxString(filter_names_[filter_]));
+    wxConfigBase::Get()->Flush();
+    canvas_->Refresh(false);
+}
+
+// Settings > Pause When Inactive and Capture Mouse on Click, saved at once.
+void MainFrame::toggle_window_option(int id, bool checked) {
+    if (id == PauseInactive) {
+        pause_inactive_ = checked;
+    } else {
+        capture_on_click_ = checked;
+    }
+    wxConfigBase::Get()->Write(id == PauseInactive ? "pause_when_inactive" : "capture_mouse_on_click", checked);
+    wxConfigBase::Get()->Flush();
+    if (!capture_on_click_ && captured_) {
+        release();
+    }
+}
+
+void MainFrame::choose_rom_folder() {
+    begin_modal();
+    wxDirDialog dialog(this, "Select the folder containing the C64 ROM files", wxString::FromUTF8(state_.roms),
+                       wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
+    if (dialog.ShowModal() == wxID_OK) {
+        Command c{Action::Roms};
+        c.path = dialog.GetPath().ToUTF8().data();
+        worker_.post(c);
+    }
+    end_modal();
+}
+
+// File > Load Cart, Load PRG, Load Disk (each its own file filter) and Save Screenshot.
+void MainFrame::load_or_save_file(int id) {
+    begin_modal();
+    const bool save = id == Shot;
+    wxString filter;
+    if (id == Cart) {
+        filter = "Cartridges (*.crt;*.bin)|*.crt;*.bin|All files|*";
+    } else if (id == Prg) {
+        filter = "Programs (*.prg)|*.prg|All files|*";
+    } else if (id == Disk) {
+        filter = "Disk images (*.d64;*.g64)|*.d64;*.g64|All files|*";
+    } else {
+        filter = "PNG image (*.png)|*.png";
+    }
+    wxFileDialog dialog(this, save ? "Save Screenshot" : "Load C64 File", {}, {}, filter,
+                        save ? wxFD_SAVE | wxFD_OVERWRITE_PROMPT : wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+    if (dialog.ShowModal() == wxID_OK) {
+        if (save) {
+            if (state_.frame && !image_of(*state_.frame, state_.pal).SaveFile(dialog.GetPath(), wxBITMAP_TYPE_PNG)) {
+                wxMessageBox("Unable to save screenshot.", "Error", wxOK | wxICON_ERROR, this);
+            }
+        } else {
+            Command c{id == Cart ? Action::Cart : id == Prg ? Action::Prg : Action::Disk};
+            c.path = dialog.GetPath().ToUTF8().data();
+            worker_.post(c);
+        }
+    }
+    end_modal();
+}
+
+#ifdef __WXMSW__
+void MainFrame::center_on(const monsel::MonitorDesc& monitor) {
+    RECT r = monsel::CenterInWorkArea(GetSize().x, GetSize().y, monitor);
+    SetWindowPos((HWND)GetHandle(), nullptr, r.left, r.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// Settings > Startup Monitor: one radio item per attached monitor, the selected one checked.
+void MainFrame::refresh_monitors() {
+    for (const auto& item : monitor_items_) {
+        monitor_menu_->Destroy(item.first);
+        wxWindow::UnreserveControlId(item.first);
+    }
+    monitor_items_.clear();
+    for (const auto& monitor : monsel::Enumerate()) {
+        int id = wxWindow::NewControlId();
+        monitor_items_[id] = monitor;
+        wxString label = wxString::Format("%d%s", monitor.number, monitor.primary ? " (primary)" : "");
+        if (!monitor.friendlyName.empty()) {
+            label += " - " + wxString::FromUTF8(monitor.friendlyName);
+        }
+        monitor_menu_->AppendRadioItem(id, label);
+        if (monitor.handle == selected_monitor_.handle) {
+            monitor_menu_->Check(id, true);
+        }
+    }
+}
+
+// A monitor was chosen in the menu: move the window there and save the choice.
+void MainFrame::select_monitor(const monsel::MonitorDesc& monitor) {
+    selected_monitor_ = monitor;
+    launch_.starting_monitor = selected_monitor_.number;
+    launch_.starting_monitor_id = selected_monitor_.deviceId;
+    release();
+    bool full = IsFullScreen();
+    if (full) {
+        toggle_fullscreen();
+    }
+    center_on(selected_monitor_);
+    if (full) {
+        toggle_fullscreen();
+    }
+    Command c{Action::Monitor, launch_.starting_monitor};
+    c.path = launch_.starting_monitor_id;
+    worker_.post(c);
+}
+
+// The display configuration changed (a monitor was plugged or removed).
+void MainFrame::monitors_changed() {
+    if (closing_) {
+        return;
+    }
+    selected_monitor_ = monsel::Select(launch_.starting_monitor, launch_.starting_monitor_id);
+    refresh_monitors();
+    RECT r{};
+    GetWindowRect((HWND)GetHandle(), &r);
+    if (!monsel::IsRectVisible(r)) {
+        if (IsFullScreen()) {
+            ShowFullScreen(false);
+        }
+        center_on(monsel::Primary());
+    }
+    update_mouse_clip();
+}
+#endif
+
+}
