@@ -134,6 +134,24 @@ static void hle_rejects_non_d64() {
     std::remove(path);
 }
 
+static void iec_outputs_follow_the_pin_level() {
+    // CIA2 PA3-5 feed inverters: a high pin pulls its IEC line low. A pin set
+    // as an input floats high (pull-up), so it pulls the line too. Some demo
+    // loaders send their bits by switching $DD02 and leaving $DD00 alone.
+    auto bus = std::make_unique<C64Bus>();
+    bus->drive_mode = C64Bus::DRIVE_LLE;
+    bus->write(0xdd00, 0x03); bus->write(0xdd02, 0x3f);  // all driven low: released
+    CHECK(!bus->iec.atn_c64); CHECK(!bus->iec.clk_c64); CHECK(!bus->iec.data_c64);
+    bus->write(0xdd02, 0x37);                            // PA3 input: ATN pulled
+    CHECK(bus->iec.atn_c64); CHECK(!bus->iec.clk_c64); CHECK(!bus->iec.data_c64);
+    bus->write(0xdd02, 0x2f);                            // PA4 input: CLK pulled
+    CHECK(!bus->iec.atn_c64); CHECK(bus->iec.clk_c64); CHECK(!bus->iec.data_c64);
+    bus->write(0xdd02, 0x1f);                            // PA5 input: DATA pulled
+    CHECK(!bus->iec.atn_c64); CHECK(!bus->iec.clk_c64); CHECK(bus->iec.data_c64);
+    bus->write(0xdd02, 0x3f); bus->write(0xdd00, 0x3b);  // driven outputs as before
+    CHECK(bus->iec.atn_c64); CHECK(bus->iec.clk_c64); CHECK(bus->iec.data_c64);
+}
+
 static void render_frames(VIC_II& vic) {
     for (int i = 0; i < 2; ++i) while (!vic.execute_cycle()) {}
 }
@@ -186,5 +204,5 @@ static void ultimax_graphics() {
         CHECK_EQ(pixel(), C64_PALETTE[(bank & 1) ? 7 : 6]);
     }
 }
-static void run_all() { keyboard_scanning(); restore_shares_the_nmi_line(); write_cycles_ignore_ba(); hle_rejects_non_d64(); ultimax_graphics(); }
+static void run_all() { keyboard_scanning(); restore_shares_the_nmi_line(); write_cycles_ignore_ba(); hle_rejects_non_d64(); iec_outputs_follow_the_pin_level(); ultimax_graphics(); }
 TEST_MAIN()

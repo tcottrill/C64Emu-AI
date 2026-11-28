@@ -326,10 +326,12 @@ void C64Bus::setup_cia_callbacks() {
 		uint16_t vic_bank = bank_bits * 0x4000;
 		vic.set_vic_bank(vic_bank);
 		if (drive_mode == DRIVE_LLE) {
-			uint8_t out = data & dir;             // only actively-driven bits
-			iec.atn_c64  = (out & 0x08) != 0;     // PA3 ATN out
-			iec.clk_c64  = (out & 0x10) != 0;     // PA4 CLK out
-			iec.data_c64 = (out & 0x20) != 0;     // PA5 DATA out
+			// The inverters see the pin level, not the direction: a pin set
+			// as input floats high and pulls its line ($DD02 loaders).
+			const uint8_t pins = (uint8_t)(data | ~dir);
+			iec.atn_c64  = (pins & 0x08) != 0;    // PA3 ATN out
+			iec.clk_c64  = (pins & 0x10) != 0;    // PA4 CLK out
+			iec.data_c64 = (pins & 0x20) != 0;    // PA5 DATA out
 		}
 		};
 
