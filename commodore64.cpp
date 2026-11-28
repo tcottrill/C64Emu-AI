@@ -952,12 +952,10 @@ void C64Bus::reset() {
 	// Releasing the lines is not serial traffic: do not let it start auto-warp.
 	iec_last_state = 0;
 	iec_quiet_cycles = 0x7FFFFFFF;
-	// A C64 reset does NOT reset the 1541: on real hardware the C64 RESET line never
-	// reaches the drive (it's a separate device on the serial bus). The drive keeps
-	// its RAM, CPU, head position and mounted disk across a C64 reset — so a floppy
-	// stays detected and fast-load cartridges that uploaded drive code survive a
-	// reset. The drive is power-on-reset once in C64System::init(); call
-	// C64System::hard_reset() to also power-cycle the drive.
+	// This resets the C64 alone; the drive keeps its RAM, CPU and head (used when a
+	// cartridge is inserted or the video standard changes). On real hardware the C64's
+	// RESET line also reaches the 1541 through IEC pin 6, so the Reset button calls
+	// C64System::hard_reset(), which reboots the drive too (mounted disk kept).
 
 	LOG_INFO("C64 System Reset (1541 left running)");
 }

@@ -325,8 +325,8 @@ public:
 	C64System();
 	~C64System();
 	bool init(const std::string& rom_path = "");
-	void reset();            // C64 reset only (1541 keeps its disk + state, like real HW)
-	void hard_reset();       // also power-cycle the 1541 (mounted disk image is kept)
+	void reset();            // C64 reset only (1541 keeps its RAM, CPU and disk)
+	void hard_reset();       // C64 and 1541 together, like the reset line on real HW (disk kept)
 	void run_frame();
 	// Switch the CPU between the legacy bunched model (false, default) and the
 	// raster-exact per-cycle model (true). Registers/clears the per-cycle callback.

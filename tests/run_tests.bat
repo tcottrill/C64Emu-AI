@@ -91,6 +91,9 @@ call :build_run test_cart "tests\test_cart.cpp commodore64.cpp VICII.cpp sid_658
 REM --- Disk swap: after changing disks the head must serve the NEW disk's GCR ----
 if defined DOS1541_ROM if exist "%~dp0..\x64\Release\games\Decathlon (1983)(Activision).d64" call :build_run diag_swap "tests\diag_swap.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp host\input\padin_xinput.cpp host\input\pad_to_joystick.cpp"
 
+REM --- Reset with a fastloader in the drive: the Reset button (hard_reset) must free the drive
+if defined DOS1541_ROM if defined D64_PATH call :build_run diag_reset_load "tests\diag_reset_load.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp host\input\padin_xinput.cpp host\input\pad_to_joystick.cpp xinput.lib"
+
 REM --- SAVE round-trip: write a file to a COPY of a .d64 and verify it persists ---
 if defined DOS1541_ROM if defined D64_PATH call :build_run diag_save "tests\diag_save.cpp commodore64.cpp VICII.cpp sid_6581.cpp %RESID% cia_6526.cpp commodore1541.cpp c1541_lle.cpp gcr_disk.cpp via6522.cpp cpu_6502.cpp sys_log.cpp host\input\padin_xinput.cpp host\input\pad_to_joystick.cpp"
 

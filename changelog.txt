@@ -1,6 +1,8 @@
 ## C64Emu - Windows/Linux frontend, bit-level 1541 and review fixes (2026-11-26)
 
 ### Frontend and platform
+- Reset reboots the 1541 with the C64, as the reset line does on real hardware: a fastloader a game left in
+  drive RAM no longer blocks the next load until the program is restarted
 - Portable: every setting is in c64Emu.ini and nothing goes to the Windows registry. Theme, Screen Type,
   Pause When Inactive and Capture Mouse on Click are under [Display], the TV Settings sliders under [TV]
 - Settings > Show Toolbar hides the button row (saved as [Display] ShowToolbar); the window then is exactly

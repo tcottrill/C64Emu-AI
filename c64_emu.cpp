@@ -690,8 +690,12 @@ void App_Shutdown() {
 	}
 }
 
+// The Reset button: the C64 and the 1541 together. On a real C64 the reset line also goes
+// to the serial bus (IEC pin 6), so the drive reboots with the computer and drops any
+// fastloader a game uploaded into its RAM. Keeping the drive running left that code in
+// charge, and the next load hung until the program was restarted.
 void App_Reset() {
-	if (g_c64) g_c64->reset();
+	if (g_c64) g_c64->hard_reset();
 }
 
 // =============================================================================
