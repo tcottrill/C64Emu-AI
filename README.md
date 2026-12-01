@@ -1,6 +1,8 @@
 # Commodore 64 Emulator
 
-A Commodore 64 emulator with a shared wxWidgets GUI for Windows and Linux, full VIC-II video, SID audio synthesis, CIA timer/keyboard emulation, and 1541 disk drive support.
+A Commodore 64 emulator with a shared wxWidgets GUI for Windows and Linux: a cycle-exact VIC-II modelled on VICE, the real reSID sound core, a 6526 CIA that passes the whole Lorenz test suite, and a low-level 1541 drive that runs the drive's own DOS ROM at the bit level.
+
+**Compatibility is now high.** Most demos, including border-opening and raster-heavy European PAL demos, and most cracked disks with their custom fastloaders and IRQ loaders run as they do on real hardware.
 
 The program is built with CMake and wxWidgets: run `build.bat` on Windows or `tools/build-linux.sh` on Linux. See [build, run and verification instructions](docs/wxwidgets-port.md) and [Linux packages](docs/linux-build.md). `vs2022.bat` generates a Visual Studio 2022 solution for debugging.
 
@@ -47,10 +49,18 @@ This is a learning project for me in LLM training and script development, as wel
 
 ### 6510 CPU Emulation
 - Full 6510 processor emulation with all documented and undocumented opcodes
-- Accurate cycle timing
+- Cycle-accurate mode is the default: interrupts polled on the right cycle, BRK/NMI hijacking,
+  writes not stalled by BA, the 6510 I/O port with floating input bits
+
+### Tested against the Lorenz suite
+- All 265 programs of the Lorenz C64 test suite 2.15 pass (CPU, CIA timers, interrupts, 6510 port)
 
 ### VIC-II Video (6569 PAL / 6567 NTSC)
-- Cycle-exact implementation following Christian Bauer's documentation
+- Cycle-exact implementation audited against VICE 3.10 (viciisc) and Christian Bauer's documentation:
+  - Per-cycle schedule tables; sprite DMA steals CPU cycles; bad lines re-evaluated every cycle
+  - VICE-style draw pipeline: graphics and sprite shift registers, sub-cycle register latencies
+  - Side and top/bottom border opening, sprites and collisions under the border, sprite X wrap
+  - Edge-triggered raster IRQ checked every cycle; invalid modes draw black
 - All graphics modes:
   - Standard text mode
   - Multicolor text mode
@@ -90,7 +100,8 @@ This is a learning project for me in LLM training and script development, as wel
 - Potentiometer (paddle) input support
 
 ### CIA 6526 (Complex Interface Adapter)
-- Two CIA chips fully emulated
+- Two CIA chips fully emulated on the Lorenz/VICE timer state machine, with the old 6526's
+  one-cycle interrupt delay
 - Dual 16-bit interval timers:
   - One-shot and continuous modes
   - Timer cascade (Timer B counts Timer A underflows)
@@ -131,8 +142,20 @@ Extensive cartridge type support with bank switching:
 
 Both `.crt` (with full CHIP packet parsing) and raw `.bin` formats supported.
 
-### 1541 Disk Drive Emulation (HLE)
-High-Level Emulation approach using KERNAL trap interception:
+### 1541 Disk Drive Emulation (low-level, the default)
+The drive is a second computer: its own 6502, two VIA 6522 chips and the real 1541 DOS ROM, clocked at
+1 MHz alongside the C64 and wired to it through the IEC serial bus. Fastloaders, IRQ loaders and copy
+protections run their own code in the drive, as they do on hardware.
+- D64 images (including the error-info variants, whose read errors are reproduced for protection checks)
+- G64 images with per-track speed zones, read and written back
+- Bit-level read path: 16 MHz reference clock, read-clock recentering on flux transitions, ten-bit SYNC,
+  noise on unformatted or wrong-density tracks
+- Writes are saved back to the image through a temporary file
+- Drive LED and head track shown in the status bar; Reset reboots the drive with the C64
+- Auto-warp while the drive is busy (follows IEC traffic, so music right after a load plays correctly)
+
+### 1541 Disk Drive Emulation (high-level, optional)
+`[Drive] Mode=hle` in the ini, or automatically when the `dos1541` ROM is missing. KERNAL trap interception:
 - D64 disk image mounting
 - Full IEC serial bus protocol emulation:
   - LISTEN, TALK, SECOND, TKSA commands
@@ -168,9 +191,14 @@ High-Level Emulation approach using KERNAL trap interception:
   Xbox-compatible pads on Windows (XInput); gamepads on Linux (evdev)
 
 ### Display Options
-- Configurable window scaling (1x, 2x, 3x, 4x)
+- The picture is drawn with OpenGL 3.3, vsynced
+- Configurable window scaling (1x, 2x, 3x, 4x) and fullscreen with the same picture shape
+- Settings > Screen Type: Smooth, Sharp, Crisp, or TV (composite blur and colour fringing)
+- Settings > TV Settings: sixteen live sliders (blur, colour lag, ringing, ghosting, snow, scanlines,
+  hum bars, vignette and more), built-in presets and your own presets saved as shareable `.c64tv` files
 - PAL and NTSC mode switching
 - Proper aspect ratio
+- Settings > Show Toolbar hides the button row; every setting is stored in `c64Emu.ini`, nothing in the registry
 
 ### Audio
 - Audio output through XAudio2 (Windows) or ALSA (Linux)
@@ -188,8 +216,10 @@ Place these ROM files in a `roms` subdirectory:
 | `basic.901226-01.bin` | 8192 bytes | BASIC interpreter ROM |
 | `kernal.901227-02.bin` | 8192 bytes | KERNAL operating system ROM |
 | `characters.901225-01.bin` | 4096 bytes | Character generator ROM |
+| `dos1541` | 16384 bytes | 1541 drive DOS ROM (needed for the low-level drive) |
 
-These are the standard Commodore 64 ROM files. They must be obtained legally from a physical C64 or other legitimate sources.
+Without `dos1541` the emulator falls back to the high-level drive, which loads plain programs but not
+fastloaders. These are the standard Commodore 64 ROM files. They must be obtained legally from a physical C64 or other legitimate sources.
 
 ---
 
@@ -264,6 +294,8 @@ The choice is saved in the ini (`[Keyboard]` `Mode` and `Bindings`).
 ## Menu Options
 
 ### File Menu
+- **Open** (Ctrl+O, or drop a file on the window): load a disk, program or cartridge; the file's content picks the loader
+- **Set ROM Folder**: choose the folder with the ROM files
 - **Load Cartridge ROM**: Load a `.bin` or `.crt` cartridge image
 - **Eject Cartridge**: Remove the currently loaded cartridge
 - **Load PRG File**: Load a `.prg` program file (then type `RUN` and press Enter)
@@ -280,6 +312,11 @@ The choice is saved in the ini (`[Keyboard]` `Mode` and `Bindings`).
 - **Port 1/Port 2**: Select active joystick port
 - **Arrow Keys/WASD/Numpad**: Select keyboard mapping
 - **Custom Keys**: Configure custom key mappings
+
+### Settings Menu
+- **Screen Type** and **TV Settings**: picture filter and the TV look
+- **Keyboard**: Symbolic or Positional layout and per-key bindings
+- **Show Toolbar**: show or hide the button row
 
 ---
 
@@ -356,11 +393,10 @@ $DF00-$DFFF  I/O 2 (cartridge expansion)
 
 ## Known Issues
 
-- Currently some cartridges like Ocean and most EasyFlash do not load correctly
-- D64 files that use fastloaders do not work, such as cracks from ESI
-- Mileage may vary with compatibility
-
-These issues, along with VIC-II updates, are targeted for the next release.
+- Some cartridges, such as Ocean and many EasyFlash images, may not load correctly
+- Many European demos need PAL: if a demo hangs on a black or blank screen, switch to PAL
+- Light pen, datasette (TAP) and the 1571/1581 drives are not emulated
+- Compatibility is high but not complete; reports of demos or disks that fail are welcome
 
 ---
 
@@ -386,4 +422,6 @@ Other components retain their original copyrights:
   - Christian Bauer's VIC-II article
   - floooh's chips library
   - Simon Owen's reSID
+  - VICE (viciisc and CIA models, used as the accuracy reference)
+  - Wolfgang Lorenz's C64 test suite
 - **Palette**: Pepto's C64 color palette
