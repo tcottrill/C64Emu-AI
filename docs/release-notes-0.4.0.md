@@ -33,7 +33,6 @@ The first packaged release, and a big step in accuracy: **most demos and most cr
 
 ### Known issues
 
-- Some cartridges (Ocean, many EasyFlash images) may not load correctly
 - Many European demos need PAL: if one hangs on a blank screen, switch to PAL
 - No light pen, datasette, or 1571/1581 drives yet
 

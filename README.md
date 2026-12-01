@@ -393,7 +393,6 @@ $DF00-$DFFF  I/O 2 (cartridge expansion)
 
 ## Known Issues
 
-- Some cartridges, such as Ocean and many EasyFlash images, may not load correctly
 - Many European demos need PAL: if a demo hangs on a black or blank screen, switch to PAL
 - Light pen, datasette (TAP) and the 1571/1581 drives are not emulated
 - Compatibility is high but not complete; reports of demos or disks that fail are welcome
