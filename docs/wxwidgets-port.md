@@ -11,7 +11,7 @@ The build scripts have the same names as in the other house wxWidgets apps:
 | Script | Result |
 | --- | --- |
 | `build.bat` (`tools/build-windows.ps1`) | Ninja Release build, `dist/c64emu.exe`, then the tests |
-| `vs2022.bat` (`tools/make-vs2022.ps1 -Open`) | `build/vs2022/C64Emu.sln` for Visual Studio 2022 |
+| `vs2022.bat` (`tools/make-vs2022.ps1 -Open`) | `build/vs2026/C64Emu.slnx` for Visual Studio 2026, or `build/vs2022/C64Emu.sln` when only 2022 is installed |
 | `tools/build-linux.sh` | `dist/linux/c64emu`, then the tests when a display is available |
 | `tools/build-all.ps1` | everything below, from Windows (Linux through WSL; `-SkipLinux` for Windows only) |
 

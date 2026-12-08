@@ -4,7 +4,7 @@ A Commodore 64 emulator with a shared wxWidgets GUI for Windows and Linux: a cyc
 
 **Compatibility is now high.** Most demos, including border-opening and raster-heavy European PAL demos, and most cracked disks with their custom fastloaders and IRQ loaders run as they do on real hardware.
 
-The program is built with CMake and wxWidgets: run `build.bat` on Windows or `tools/build-linux.sh` on Linux. See [build, run and verification instructions](docs/wxwidgets-port.md) and [Linux packages](docs/linux-build.md). `vs2022.bat` generates a Visual Studio 2022 solution for debugging.
+The program is built with CMake and wxWidgets: run `build.bat` on Windows or `tools/build-linux.sh` on Linux. See [build, run and verification instructions](docs/wxwidgets-port.md) and [Linux packages](docs/linux-build.md). `vs2022.bat` generates a Visual Studio solution (2026, or 2022) for debugging.
 
 ## Releases
 
