@@ -12,6 +12,9 @@
 #include <cstdio>
 #include <algorithm>
 #include <vector>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 
 static std::string rom_directory;
 static bool force_cycle = false;
@@ -617,6 +620,10 @@ bool App_Init() {
 	}
 	LOG_INFO("Loaded ini: Drive.WarpOnDisk=%d (auto fast-forward while loading: %s)",
 		App_GetWarpOnDisk() ? 1 : 0, App_GetWarpOnDisk() ? "on" : "off");
+	// Same for the datasette: a standard KERNAL tape load takes minutes. Turbo
+	// loaders that play music while loading sound sped up; set 0 to hear them.
+	App_SetWarpOnTape(get_config_int("Tape", "WarpWhilePlaying", 1) != 0);
+	LOG_INFO("Loaded ini: Tape.WarpWhilePlaying=%d", App_GetWarpOnTape() ? 1 : 0);
 
 	if (!g_c64->init_joystick()) {
 		LOG_ERROR("Joystick init failed");
@@ -631,17 +638,21 @@ bool App_Init() {
 // real time. "Warp" runs extra emulation frames per displayed frame: the display
 // still refreshes at 50/60fps but emulation races ahead.
 static bool g_warp_on_disk = true;    // auto-warp while the LLE drive is loading
+static bool g_warp_on_tape = true;    // auto-warp while the tape plays with the motor on
 static bool g_warp_hold    = false;   // manual warp (toggled by hotkey/menu)
 static const int WARP_MULTIPLIER = 32; // ~32x while active (a 45s load -> ~1.5s)
 
 bool App_WarpActive() {
 	if (!g_c64 || !g_romLoaded) return false;
 	if (g_warp_hold) return true;
-	return g_warp_on_disk && g_c64->bus.drive_active();
+	return (g_warp_on_disk && g_c64->bus.drive_active()) ||
+		(g_warp_on_tape && g_c64->bus.tape_active());
 }
 void App_ToggleWarp()        { g_warp_hold = !g_warp_hold; }
 void App_SetWarpOnDisk(bool on) { g_warp_on_disk = on; }
 bool App_GetWarpOnDisk()     { return g_warp_on_disk; }
+void App_SetWarpOnTape(bool on) { g_warp_on_tape = on; }
+bool App_GetWarpOnTape()     { return g_warp_on_tape; }
 
 void App_Update() {
 	UpdateJoystick();
@@ -731,6 +742,40 @@ bool App_LoadDisk(const std::string& path) {
     if (!g_c64 || !g_c64->mount_d64(path)) return false;
     g_mounted_disk = path;
     return true;
+}
+bool App_LoadTape(const std::string& path, std::string& error) {
+    if (!g_c64) { error = "The emulator is not running."; return false; }
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+    if (!in) { error = "Unable to open the file."; return false; }
+    std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    C64Bus& bus = g_c64->bus;
+    if (!bus.tape.attach(file, error)) {
+        LOG_ERROR("[Tape] %s: %s", path.c_str(), error.c_str());
+        return false;
+    }
+    bus.tape.setPath(path);
+    bus.update_cpu_port_pins();   // a new tape starts with PLAY up
+    LOG_INFO("[Tape] attached %s (%zu pulses, captured at %u Hz)", path.c_str(),
+             bus.tape.pulseCount(), bus.tape.captureClock());
+    return true;
+}
+void App_TapeControl(int command) {
+    if (!g_c64) return;
+    C64Bus& bus = g_c64->bus;
+    switch (command) {
+    case 0: bus.tape_play(); break;
+    case 1: bus.tape_stop(); break;
+    case 2: bus.tape_rewind(); break;
+    case 3: bus.tape_eject(); break;
+    default: return;
+    }
+    LOG_INFO("[Tape] command %d, pulse %zu of %zu", command, bus.tape.position(), bus.tape.pulseCount());
+}
+int App_TapeState() {
+    if (!g_c64) return 0;
+    const C64Bus& bus = g_c64->bus;
+    return (bus.tape.mounted() ? 1 : 0) | (bus.tape.playing() ? 2 : 0) |
+           (bus.tape.atEnd() ? 4 : 0) | (bus.tape_motor() ? 8 : 0);
 }
 void App_ReleaseInput() {
     for (int key = 0; key < 256; ++key) App_KeyCallback(key, 0, 0, 0);

@@ -5,6 +5,7 @@
 #include "main_frame.h"
 #include "host/keys.h"
 #include "key_input.h"
+#include "ui.h"
 #include <wx/dcclient.h>
 #include <wx/dcmemory.h>
 #include <wx/dcscreen.h>
@@ -50,7 +51,7 @@ void save_window(wxTopLevelWindow* window, const wxString& path) {
         wxScreenDC screen;
         memory.Blit(0, 0, area.width, area.height, &screen, area.x, area.y);
     }
-    bitmap.ConvertToImage().SaveFile(path, wxBITMAP_TYPE_PNG);
+    savePng(bitmap.ConvertToImage(), path);
 #endif
 }
 
@@ -129,8 +130,7 @@ void MainFrame::smoke_report() {
               // row wraps to it, also after fullscreen.
               && !IsFullScreen() && canvas_->GetClientSize() == expected;
     if (state_.frame) {
-        ok = image_of(*state_.frame, state_.pal).SaveFile(wxString::FromUTF8(launch_.smoke_output + ".png"),
-                                                          wxBITMAP_TYPE_PNG) && ok;
+        ok = savePng(image_of(*state_.frame, state_.pal), wxString::FromUTF8(launch_.smoke_output + ".png")) && ok;
     }
     std::ofstream report(std::filesystem::u8path(launch_.smoke_output + ".txt"));
     report << (ok ? "PASS" : "FAIL") << " frames=" << state_.frames << " paused_resize_fullscreen=1 parity="

@@ -15,6 +15,14 @@ wxMenu* MainFrame::build_file_menu() {
     file->Append(Eject, "&Eject Cart");
     file->Append(Prg, "Load &PRG...");
     file->Append(Disk, "Load &Disk...");
+    file->Append(Tape, "Load &Tape...");
+    // The datasette's keys. Play is a check item: it shows whether PLAY is down.
+    auto tape = new wxMenu;
+    tape->AppendCheckItem(TapePlay, "&Play");
+    tape->Append(TapeStop, "&Stop");
+    tape->Append(TapeRewind, "&Rewind");
+    tape->Append(TapeEject, "&Eject");
+    file->AppendSubMenu(tape, "T&ape");
     file->AppendSeparator();
     file->Append(RomDir, "Set R&OM Folder...");
     file->AppendSeparator();
@@ -218,8 +226,12 @@ void MainFrame::on_command(wxCommandEvent& event) {
         choose_rom_folder();
         return;
     }
-    if (id == Cart || id == Prg || id == Disk || id == Shot) {
+    if (id == Cart || id == Prg || id == Disk || id == Tape || id == Shot) {
         load_or_save_file(id);
+        return;
+    }
+    if (id >= TapePlay && id <= TapeEject) {
+        worker_.post({Action::TapeControl, id - TapePlay});
         return;
     }
     if (id >= Scale1 && id <= Scale4) {
@@ -311,7 +323,7 @@ void MainFrame::choose_rom_folder() {
     end_modal();
 }
 
-// File > Load Cart, Load PRG, Load Disk (each its own file filter) and Save Screenshot.
+// File > Load Cart, Load PRG, Load Disk, Load Tape (each its own file filter) and Save Screenshot.
 void MainFrame::load_or_save_file(int id) {
     begin_modal();
     const bool save = id == Shot;
@@ -322,6 +334,8 @@ void MainFrame::load_or_save_file(int id) {
         filter = "Programs (*.prg)|*.prg|All files|*";
     } else if (id == Disk) {
         filter = "Disk images (*.d64;*.g64)|*.d64;*.g64|All files|*";
+    } else if (id == Tape) {
+        filter = "Tape images (*.tap)|*.tap|All files|*";
     } else {
         filter = "PNG image (*.png)|*.png";
     }
@@ -329,11 +343,14 @@ void MainFrame::load_or_save_file(int id) {
                         save ? wxFD_SAVE | wxFD_OVERWRITE_PROMPT : wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dialog.ShowModal() == wxID_OK) {
         if (save) {
-            if (state_.frame && !image_of(*state_.frame, state_.pal).SaveFile(dialog.GetPath(), wxBITMAP_TYPE_PNG)) {
+            if (state_.frame && !savePng(image_of(*state_.frame, state_.pal), dialog.GetPath())) {
                 wxMessageBox("Unable to save screenshot.", "Error", wxOK | wxICON_ERROR, this);
             }
         } else {
-            Command c{id == Cart ? Action::Cart : id == Prg ? Action::Prg : Action::Disk};
+            Command c{id == Cart  ? Action::Cart
+                      : id == Prg ? Action::Prg
+                      : id == Tape ? Action::Tape
+                                   : Action::Disk};
             c.path = dialog.GetPath().ToUTF8().data();
             worker_.post(c);
         }

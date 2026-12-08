@@ -312,10 +312,9 @@ bool GlView::init(std::string* error) {
         if (error) *error = message;
         return false;
     };
-    glewExperimental = GL_TRUE;
-    if (glewInit() != GLEW_OK || !GLEW_VERSION_3_3)
+    if (!aaegl_load_default() || !AAEGL_AT_LEAST(3, 3))
         return fail("The C64 picture needs OpenGL 3.3, which this display driver does not provide.");
-    // GLEW probes a deprecated enum on some core-profile drivers.
+    // Clear anything the loader's version and extension queries left behind.
     while (glGetError() != GL_NO_ERROR) {}
 
     // Quad covering the whole viewport: position (x,y), texture coordinate (u,v).

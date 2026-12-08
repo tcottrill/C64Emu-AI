@@ -40,6 +40,8 @@ enum class Action {
     Roms,
     Open,
     Keyboard,   // value: keyboard layout (c64keymap::KeyboardMode), path: serialized key overrides
+    Tape,       // path: TAP image to attach to the datasette
+    TapeControl,   // value: 0 play, 1 stop, 2 rewind, 3 eject
 };
 
 struct Command {
@@ -67,6 +69,7 @@ struct Snapshot {
     bool warp = false;
     bool drive_led = false;           // the drive's light was on since the previous loop
     int drive_track = 0;              // the head's track; 0 when unknown (high-level drive)
+    int tape = 0;                     // App_TapeState: 1 attached, 2 PLAY down, 4 at the end, 8 motor on
     int scale = 3;
     int port = 2;
     int scheme = 2;

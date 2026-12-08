@@ -69,6 +69,11 @@ if(BUILD_TESTING)
   # A test that cannot run (its input file is not available) exits with 77,
   # which CTest reports as skipped instead of passed. Tests write their
   # scratch files to tests/ under the working directory.
+  # The TAP reader is checked without ROMs; with C64_TEST_ROM_DIR the KERNAL
+  # also loads a generated tape through the datasette, in PAL and NTSC.
+  add_executable(test_tape_load tests/test_tape_load.cpp)
+  target_link_libraries(test_tape_load PRIVATE c64_core)
+  add_test(NAME tape_load COMMAND test_tape_load "${C64_TEST_ROM_DIR}")
   foreach(name via6522 via6522_full cycle_accuracy cia cia_serial vicii gcr d64err cart compatibility disk_surface disk_bits klaus c1541_boot)
     add_executable(test_${name} tests/test_${name}.cpp)
     target_link_libraries(test_${name} PRIVATE c64_core)
@@ -114,19 +119,10 @@ set(wxBUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(wxBUILD_DEMOS OFF CACHE BOOL "" FORCE)
 set(wxBUILD_LOCALES OFF CACHE BOOL "" FORCE)
 set(wxBUILD_INSTALL OFF CACHE BOOL "" FORCE)
-foreach(feature LIBJPEG LIBTIFF LIBWEBP NANOSVG EXPAT REGEX)
+# No image libraries or zlib in wx: the icon, the Ko-fi cup and screenshots go through the
+# shared png_loader and zip_reader (host/image, frontend/image.cpp).
+foreach(feature LIBJPEG LIBPNG ZLIB LIBTIFF LIBWEBP NANOSVG EXPAT REGEX)
   set(wxUSE_${feature} OFF CACHE STRING "" FORCE)
-endforeach()
-# PNG (and the zlib it needs) for the icon and screenshots. Windows uses wx's own
-# copies; Linux the system's, which GTK needs anyway and the Flatpak runtime
-# provides (wx's bundled zlib does not build with GCC 14).
-if(WIN32)
-  set(wx_image_libs builtin)
-else()
-  set(wx_image_libs sys)
-endif()
-foreach(feature LIBPNG ZLIB)
-  set(wxUSE_${feature} ${wx_image_libs} CACHE STRING "" FORCE)
 endforeach()
 # DETECT_SM, UIACTIONSIMULATOR and XTEST would link libSM, libICE and libXtst, which a
 # Wayland-only system may lack. JOYSTICK: controllers go through XInput and evdev.
@@ -148,18 +144,21 @@ set(wxUSE_OPENGL ON CACHE BOOL "" FORCE)
 set(wxUSE_GLCANVAS ON CACHE BOOL "" FORCE)
 add_subdirectory(vendor/wxWidgets EXCLUDE_FROM_ALL)
 
-# GLEW (host/thirdparty/glew, BSD/MIT licensed) loads the OpenGL 3.3 functions.
-# GLEW_NO_GLU: no GLU function is used, and the Freedesktop runtime the Flatpak
-# builds against ships no GL/glu.h, which glew.h includes otherwise.
+# The OpenGL 3.3 functions come from host/gl/aae_gl.c, made by the shared glgen
+# (tools/glgen/glgen.json) with only the names frontend/ uses. AAEGL_NO_GLU: no GLU
+# function is used, and the Freedesktop runtime the Flatpak builds against ships no GL/glu.h.
 find_package(OpenGL REQUIRED)
-add_library(c64_glew STATIC host/thirdparty/glew/glew.c)
-target_compile_definitions(c64_glew PUBLIC GLEW_STATIC GLEW_NO_GLU)
-target_include_directories(c64_glew PUBLIC host/thirdparty/glew)
-target_link_libraries(c64_glew PUBLIC OpenGL::GL)
+add_library(c64_gl STATIC host/gl/aae_gl.c)
+target_compile_definitions(c64_gl PUBLIC AAEGL_NO_GLU)
+target_include_directories(c64_gl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(c64_gl PUBLIC OpenGL::GL ${CMAKE_DL_LIBS})
 if(NOT WIN32)
-  target_compile_definitions(c64_glew PUBLIC GLEW_EGL)
-  target_link_libraries(c64_glew PUBLIC OpenGL::EGL)
+  target_link_libraries(c64_gl PUBLIC OpenGL::EGL)
 endif()
+
+# PNG decoding and encoding (shared png_loader, which uses zip_reader's DEFLATE and CRC-32).
+add_library(c64_png STATIC host/image/png_loader.cpp host/image/zip_reader.cpp)
+target_include_directories(c64_png PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
 set(sources
     frontend/app.cpp frontend/launch_options.cpp frontend/key_input.cpp
@@ -212,7 +211,7 @@ BEGIN
 END
 ")
   add_executable(c64emu WIN32 ${sources} host/window/monitor_select.cpp "${CMAKE_CURRENT_BINARY_DIR}/c64emu.rc")
-  target_link_libraries(c64emu PRIVATE c64_host c64_glew wx::gl wx::core wx::base user32 winmm)
+  target_link_libraries(c64emu PRIVATE c64_host c64_gl c64_png wx::gl wx::core wx::base user32 winmm)
   # Per-Monitor V2 DPI awareness and common controls v6.
   target_link_options(c64emu PRIVATE /MANIFEST:EMBED "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/app.manifest")
   set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT c64emu)
@@ -221,7 +220,7 @@ else()
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
   add_executable(c64emu ${sources})
-  target_link_libraries(c64emu PRIVATE c64_host c64_glew wx::gl wx::core wx::base PkgConfig::GTK3)
+  target_link_libraries(c64emu PRIVATE c64_host c64_gl c64_png wx::gl wx::core wx::base PkgConfig::GTK3)
   install(TARGETS c64emu RUNTIME DESTINATION bin)
   install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/packaging/icons/hicolor" DESTINATION share/icons)
 endif()
@@ -235,9 +234,9 @@ if(BUILD_TESTING)
   # Needs a display (on Linux, run the tests from a desktop or WSLg session).
   add_test(NAME smoke_test COMMAND c64emu --smoke-test)
   # The TV preset files: file names, save and load, forgiving parsing. No window and no GL
-  # context; it links GLEW only because GlView's knob table lives in gl_view.cpp.
+  # context; it links the GL loader only because GlView's knob table lives in gl_view.cpp.
   add_executable(test_tv_presets tests/test_tv_presets.cpp frontend/tv_presets.cpp frontend/gl_view.cpp)
   target_include_directories(test_tv_presets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/frontend)
-  target_link_libraries(test_tv_presets PRIVATE c64_host c64_glew wx::base)
+  target_link_libraries(test_tv_presets PRIVATE c64_host c64_gl wx::base)
   add_test(NAME tv_presets COMMAND test_tv_presets WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif()

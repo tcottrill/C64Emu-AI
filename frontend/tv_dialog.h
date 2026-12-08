@@ -5,7 +5,7 @@
 // every change so the owner can save them and repaint.
 // The Preset choice lists "Custom", the built-in presets, then the user's own presets
 // (files in the tv-presets folder, see tv_presets.h) with Save As, Delete and Open Folder.
-#include "gl_view.h"      // pulls in glew.h, which must precede wx's GL headers
+#include "gl_view.h"      // pulls in aae_gl.h, which must precede wx's GL headers
 #include "tv_presets.h"
 #include <wx/dialog.h>
 #include <functional>

@@ -16,6 +16,11 @@ wxImage appIconImage(int s);
 // Every icon size for a window: the exe's icon group on Windows, scaled PNGs elsewhere.
 wxIconBundle appIcons();
 
+// PNG decoding and encoding go through the shared png_loader (host/image), not a wx image
+// handler: wxWidgets is built without libpng and zlib. A null wxImage when decoding fails.
+wxImage imageFromPng(const unsigned char* data, size_t size);
+bool savePng(const wxImage& image, const wxString& path);
+
 // The About box: name, version, tagline, Theme choice. The theme ("system", "light" or
 // "dark") is kept in c64Emu.ini, not wxConfig, so nothing goes to the registry: the app hands
 // in the saved value at start and a function that saves a new choice.

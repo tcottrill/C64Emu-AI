@@ -294,12 +294,17 @@ The choice is saved in the ini (`[Keyboard]` `Mode` and `Bindings`).
 ## Menu Options
 
 ### File Menu
-- **Open** (Ctrl+O, or drop a file on the window): load a disk, program or cartridge; the file's content picks the loader
+- **Open** (Ctrl+O, or drop a file on the window): load a disk, program, tape or cartridge; the file's content picks the loader
 - **Set ROM Folder**: choose the folder with the ROM files
 - **Load Cartridge ROM**: Load a `.bin` or `.crt` cartridge image
 - **Eject Cartridge**: Remove the currently loaded cartridge
 - **Load PRG File**: Load a `.prg` program file (then type `RUN` and press Enter)
 - **Load Disk Image**: Mount a `.d64` disk image
+- **Load Tape**: Attach a `.tap` tape image (TAP v0/v1, PAL or NTSC) to the datasette. Type `LOAD` and press
+  Enter, then choose **Tape > Play** (or press Play first: the order does not matter). Type `RUN` when it says
+  READY. The emulator fast-forwards while the tape motor runs; set `[Tape] WarpWhilePlaying=0` in the ini to
+  load in real time (for turbo loaders that play music while loading).
+- **Tape**: the datasette's Play, Stop, Rewind and Eject keys. The status bar shows the tape's state.
 - **Reset**: Reset the C64 (like pressing the reset button)
 - **Exit**: Close the emulator
 

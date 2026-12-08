@@ -20,6 +20,7 @@
 #include "cia_6526.h"
 #include "c1541_lle.h"
 #include "iec_bus.h"
+#include "datasette.h"
 
 // =============================================================================
 // CRT File Structures
@@ -236,6 +237,23 @@ public:
 	uint8_t cpu_ddr = 0x00;
 	uint8_t cpu_port_val = 0xFF;
 	uint8_t cpu_port_float = 0x00;   // bits 3/6/7 as last driven while outputs (they float when inputs)
+
+	// Datasette on the cassette port: the read line goes to CIA1 FLAG, the
+	// PLAY key to port bit 4 (low while down), port bit 5 drives the motor.
+	Datasette tape;
+	bool tape_motor() const { return (cpu_ddr & 0x20) && !(cpu_port_val & 0x20); }
+	bool tape_active() const { return tape.playing() && tape_motor(); }   // tape loading -> auto-warp
+	// Levels on the 6510 port's input pins: bits 0-2 pulled high, bit 4 the
+	// cassette sense, bit 5 (motor) reads 0, bits 3/6/7 float.
+	uint8_t cpu_port_pins() const {
+		return (uint8_t)(0x07 | (tape.playing() ? 0x00 : 0x10) | cpu_port_float);
+	}
+	void update_cpu_port_pins();     // hand cpu_port_pins() to the CPU core
+	void tape_play();                // PLAY down (also when a tape is already playing)
+	void tape_stop();                // STOP: releases PLAY
+	void tape_rewind();
+	void tape_eject();
+
 	uint8_t exrom = 1;
 	uint8_t game = 1;
 

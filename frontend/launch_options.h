@@ -3,7 +3,7 @@
 // and prepare_launch (paths, data folder, working directory, TV preset and ini settings).
 // The caller shows the messages they return.
 #pragma once
-#include "tv_presets.h"      // first: it pulls in glew.h, which must precede wx's GL headers
+#include "tv_presets.h"      // first: it pulls in aae_gl.h, which must precede wx's GL headers
 #include "worker.h"
 #include <wx/string.h>
 #include <optional>

@@ -19,6 +19,7 @@ FileKind detect_file_kind(const std::string& utf8_path) {
     // is still recognised by its signature or by the exact size of a D64 image.
     if(got==16&&std::memcmp(head,"C64 CARTRIDGE   ",16)==0) return FileKind::Cartridge;
     if(got>=8&&std::memcmp(head,"GCR-1541",8)==0) return FileKind::Disk;
+    if(got>=12&&std::memcmp(head,"C64-TAPE-RAW",12)==0) return FileKind::Tape;
     if(size==174848||size==175531||size==196608||size==197376) return FileKind::Disk;
     // Raw cartridge dumps (.bin, .rom) have no signature at all, so for them the
     // extension is all there is to go on. Program files are only a load address
@@ -28,6 +29,7 @@ FileKind detect_file_kind(const std::string& utf8_path) {
     if(ext==".d64"||ext==".g64") return FileKind::Disk;
     if(ext==".crt"||ext==".bin"||ext==".rom") return FileKind::Cartridge;
     if(ext==".prg"||ext==".p00") return FileKind::Program;
+    if(ext==".tap") return FileKind::Tape;
     return FileKind::Unknown;
 }
 const char* file_kind_name(FileKind kind) {
@@ -35,6 +37,7 @@ const char* file_kind_name(FileKind kind) {
     case FileKind::Program: return "program";
     case FileKind::Disk: return "disk image";
     case FileKind::Cartridge: return "cartridge";
+    case FileKind::Tape: return "tape image";
     default: return "unknown";
     }
 }

@@ -1,0 +1,20 @@
+# Names glgen.py always emits, even if the source scan does not find them.
+# One name per line; '#' starts a comment. gl*/GL_* names are looked up in gl.xml,
+# wgl*/WGL_* names in wgl.xml.
+#
+# Regenerate host/gl after using a new gl*/GL_* name in frontend/:
+#   python C:\Source2026\shared\glgen\glgen.py --config tools\glgen\glgen.json
+
+# Needed by the loader itself (aae_gl.c)
+glGetString
+glGetIntegerv
+glGetStringi
+glGetError
+GL_VERSION
+GL_EXTENSIONS
+GL_NUM_EXTENSIONS
+GL_NO_ERROR
+
+# Needed by the WGL loader itself (aae_wgl.c)
+wglGetExtensionsStringARB
+wglGetExtensionsStringEXT

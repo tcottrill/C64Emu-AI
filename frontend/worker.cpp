@@ -74,28 +74,36 @@ void Worker::run(Options options) {
         auto unknown_kind = [&](const std::string& path) {
             state.notice.clear();
             state.error = "Cannot tell what kind of file this is: " + path +
-                          "\nUse File > Load Disk, Load PRG or Load Cart to choose.";
+                          "\nUse File > Load Disk, Load PRG, Load Tape or Load Cart to choose.";
             ++state.error_revision;
         };
         // from_open: the kind was guessed by Action::Open, so a cartridge also gets a notice
         // (inserting one resets the C64, which the user did not ask for by name).
         auto load = [&](Action action, const std::string& path, bool notify = true, bool from_open = false) {
             state.notice.clear();
-            bool ok = action == Action::Cart  ? App_LoadRom(path)
-                      : action == Action::Prg ? App_LoadPRG(path)
-                                              : App_LoadDisk(path);
-            state.error = ok ? "" : "Unable to load: " + path;
+            std::string reason;
+            bool ok = action == Action::Cart   ? App_LoadRom(path)
+                      : action == Action::Prg  ? App_LoadPRG(path)
+                      : action == Action::Tape ? App_LoadTape(path, reason)
+                                               : App_LoadDisk(path);
+            state.error = ok ? "" : "Unable to load: " + path + (reason.empty() ? "" : "\n" + reason);
             ++state.error_revision;
             if (ok && notify &&
-                (action == Action::Prg || action == Action::Disk || (from_open && action == Action::Cart))) {
+                (action == Action::Prg || action == Action::Disk || action == Action::Tape ||
+                 (from_open && action == Action::Cart))) {
                 state.notice = action == Action::Prg    ? "PRG loaded. Type RUN and press ENTER if needed."
                                : action == Action::Disk ? "Disk mounted. Use LOAD\"$\",8 to list."
+                               : action == Action::Tape ? "Tape attached. Type LOAD and press ENTER, then choose "
+                                                          "File > Tape > Play. Type RUN when it says READY."
                                                         : "Cartridge inserted. The machine was reset.";
                 ++state.notice_revision;
             }
         };
         auto action_of = [](FileKind kind) {
-            return kind == FileKind::Program ? Action::Prg : kind == FileKind::Disk ? Action::Disk : Action::Cart;
+            return kind == FileKind::Program ? Action::Prg
+                   : kind == FileKind::Disk  ? Action::Disk
+                   : kind == FileKind::Tape  ? Action::Tape
+                                             : Action::Cart;
         };
         // Startup execution precedes interactive readiness and housekeeping.
         if (state.loaded && !options.startup.empty() && !stop_) {
@@ -154,7 +162,11 @@ void Worker::run(Options options) {
                 case Action::Cart:
                 case Action::Prg:
                 case Action::Disk:
+                case Action::Tape:
                     load(c.action, c.path);
+                    break;
+                case Action::TapeControl:
+                    App_TapeControl(c.value);
                     break;
                 case Action::Open: {
                     const FileKind kind = detect_file_kind(c.path);
@@ -275,6 +287,7 @@ void Worker::run(Options options) {
             state.basic_ready = App_BasicReady();
             state.drive_led = App_TakeDriveLed();   // once per loop: it clears the drive's sticky flag
             state.drive_track = App_DriveTrack();
+            state.tape = App_TapeState();
             state.keyboard_released = App_KeyboardReleased();
             const bool new_frame = !state.frame || (!state.paused && due);
             if (new_frame) {

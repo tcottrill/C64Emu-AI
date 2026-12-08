@@ -38,6 +38,9 @@ static void run_all() {
     CHECK(detect_file_kind(make("a.bin",junk))==FileKind::Cartridge);
     CHECK(detect_file_kind(make("a.ROM",junk))==FileKind::Cartridge);
     CHECK(detect_file_kind(make("a.rom",junk))==FileKind::Cartridge);
+    CHECK(detect_file_kind(make("signature.dat","C64-TAPE-RAW"+std::string(20,'\0')))==FileKind::Tape);
+    CHECK(detect_file_kind(make("a.TAP",junk))==FileKind::Tape);
+    CHECK(detect_file_kind(make("a.tap",junk))==FileKind::Tape);
     CHECK(detect_file_kind(make("a.txt",junk))==FileKind::Unknown);
     CHECK(detect_file_kind((dir/"missing.prg").u8string())==FileKind::Unknown);
     CHECK(detect_file_kind(make("empty.prg",""))==FileKind::Program);

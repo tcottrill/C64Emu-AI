@@ -2,7 +2,7 @@
 // The C64 picture as an OpenGL 3.3 texture drawn on one quad through a shader.
 // GlView owns only GL objects; the window and its context belong to the caller,
 // which makes the context current before every call here.
-#include "glew.h"      // must come before any other GL header
+#include "host/gl/aae_gl.h"   // must come before any other GL header (glgen loader, tools/glgen)
 #include <cstdint>
 #include <string>
 

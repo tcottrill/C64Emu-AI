@@ -113,9 +113,10 @@ void MainFrame::custom_keys() {
 void MainFrame::open_file() {
     begin_modal();
     wxFileDialog dialog(this, "Open C64 File", {}, {},
-                        "C64 files (*.d64;*.g64;*.prg;*.p00;*.crt;*.bin)|*.d64;*.g64;*.prg;*.p00;*.crt;*.bin|"
+                        "C64 files (*.d64;*.g64;*.prg;*.p00;*.tap;*.crt;*.bin)|*.d64;*.g64;*.prg;*.p00;*.tap;*.crt;*.bin|"
                         "Disk images (*.d64;*.g64)|*.d64;*.g64|"
                         "Programs (*.prg;*.p00)|*.prg;*.p00|"
+                        "Tape images (*.tap)|*.tap|"
                         "Cartridges (*.crt;*.bin)|*.crt;*.bin|"
                         "All files|*",
                         wxFD_OPEN | wxFD_FILE_MUST_EXIST);

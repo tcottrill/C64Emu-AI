@@ -1,5 +1,5 @@
 // The wxApp: start-up (settings, command line, data folder, log), the main window, exit code.
-#include "main_frame.h"    // first: it pulls in glew.h, which must precede wx's GL headers
+#include "main_frame.h"    // first: it pulls in aae_gl.h, which must precede wx's GL headers
 #include "launch_options.h"
 #include "ui.h"
 #include "sys_log.h"

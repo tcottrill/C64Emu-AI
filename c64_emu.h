@@ -87,6 +87,13 @@ bool App_LoadPRG(const std::string& path);
 bool App_BasicReady();
 bool App_KeyboardReleased();
 bool App_LoadDisk(const std::string& path);
+// Datasette. App_LoadTape attaches a TAP image (rewound, PLAY up); on failure
+// error says why and the tape already attached stays.
+bool App_LoadTape(const std::string& path, std::string& error);
+void App_TapeControl(int command);   // 0 play, 1 stop, 2 rewind, 3 eject
+int  App_TapeState();                // bit 0 attached, bit 1 PLAY down, bit 2 at the end, bit 3 motor on
+void App_SetWarpOnTape(bool on);     // auto-warp while the tape loads (default on, [Tape] WarpWhilePlaying)
+bool App_GetWarpOnTape();
 void App_ReleaseInput();
 void App_SetRomDirectory(const std::string& path, bool cycle);
 uint64_t App_FrameCount();

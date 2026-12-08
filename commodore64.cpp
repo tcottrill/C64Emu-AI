@@ -383,6 +383,12 @@ void C64Bus::press_restore() {
 // rate, which is 50.12 Hz PAL / 59.83 Hz NTSC and would drift minutes a day.
 void C64Bus::tick_slow_lines() {
 	if (restore_cycles > 0 && --restore_cycles == 0) update_cpu_nmi();
+	// Datasette: a pulse ending is a falling edge on the read line, which the
+	// CIA latches on FLAG. At the end of the tape PLAY pops up (sense goes high).
+	if (tape.playing() && tape.tick(tape_motor(), (uint32_t)cpu_freq)) {
+		cia1.flag_input();
+		if (!tape.playing()) update_cpu_port_pins();
+	}
 	tod_clock_accum += is_pal ? 50 : 60;
 	if (tod_clock_accum >= cpu_freq) {
 		tod_clock_accum -= cpu_freq;
@@ -390,6 +396,15 @@ void C64Bus::tick_slow_lines() {
 		cia2.tod_tick();
 	}
 }
+
+void C64Bus::update_cpu_port_pins() {
+	if (cpu) cpu->set_6510_port_in(cpu_port_pins());
+}
+
+void C64Bus::tape_play()   { tape.play(); update_cpu_port_pins(); }
+void C64Bus::tape_stop()   { tape.stop(); update_cpu_port_pins(); }
+void C64Bus::tape_rewind() { tape.rewind(); update_cpu_port_pins(); }
+void C64Bus::tape_eject()  { tape.eject(); update_cpu_port_pins(); }
 
 void C64Bus::update_cpu_irq() {
 	// Level-sensitive IRQ pin: the core samples it every bus cycle and polls
@@ -429,7 +444,7 @@ uint8_t C64Bus::read(uint16_t addr) {
 	// 6510 On-Chip Ports
 	if (addr == 0x0000) return cpu_ddr;
 	if (addr == 0x0001) {
-		return (uint8_t)((cpu_port_val & cpu_ddr) | ((0x17 | cpu_port_float) & ~cpu_ddr));
+		return (uint8_t)((cpu_port_val & cpu_ddr) | (cpu_port_pins() & ~cpu_ddr));
 	}
 
 	uint8_t banking = (uint8_t)((cpu_port_val | (uint8_t)~cpu_ddr) & 0x07);
@@ -937,7 +952,7 @@ void C64Bus::reset() {
 	if (cpu) {
 		cpu->reset6502();
 		cpu_port_float = (uint8_t)(cpu_port_val & cpu_ddr & 0xC8);
-		cpu->set_6510_port_in((uint8_t)(0x17 | cpu_port_float));
+		update_cpu_port_pins();   // a reset leaves PLAY down: the key is mechanical
 	}
 
 	// EasyFlash: a C64 reset returns the control register to its boot state, so the
@@ -1611,12 +1626,12 @@ static void c64_port_callback(uint8_t data, uint8_t dir) {
 		g_c64_bus->cpu_ddr = dir;
 		g_c64_bus->cpu_port_data = data;
 		g_c64_bus->cpu_port_dir = dir;
-		// Input pins: bits 0-2 and 4 (cassette sense, no datasette) are pulled
-		// high, bit 5 (motor) reads 0, bits 3, 6 and 7 are unconnected: as inputs
-		// they keep the level last driven while they were outputs (Lorenz
-		// CPUPORT; VICE also models a slow fall-off, not done here).
+		// Input pins: bits 0-2 are pulled high, bit 4 is the cassette sense
+		// (high unless PLAY is down), bit 5 (motor) reads 0, bits 3, 6 and 7 are
+		// unconnected: as inputs they keep the level last driven while they were
+		// outputs (Lorenz CPUPORT; VICE also models a slow fall-off, not done here).
 		g_c64_bus->cpu_port_float = (uint8_t)(((g_c64_bus->cpu_port_float & ~dir) | (data & dir)) & 0xC8);
-		if (g_c64_bus->cpu) g_c64_bus->cpu->set_6510_port_in((uint8_t)(0x17 | g_c64_bus->cpu_port_float));
+		g_c64_bus->update_cpu_port_pins();
 	}
 }
 // =============================================================================

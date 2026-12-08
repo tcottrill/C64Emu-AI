@@ -7,7 +7,7 @@
 //   main_frame_dialogs.cpp  the dialogs the window opens
 //   main_frame_test.cpp     the test harnesses (--smoke and --smoke-test)
 #pragma once
-#include "gl_view.h"      // pulls in glew.h, which must precede wx's GL headers
+#include "gl_view.h"      // pulls in aae_gl.h, which must precede wx's GL headers
 #include "drive_light.h"
 #include "launch_options.h"
 #include "tv_dialog.h"
@@ -37,7 +37,7 @@ public:
 
 private:
     // Menu and button command IDs. The ranges Scale1..Scale4, Arrows..Numpad and
-    // FilterSmooth..FilterTv are tested as ranges: keep their order.
+    // FilterSmooth..FilterTv and TapePlay..TapeEject are tested as ranges: keep their order.
     enum Id {
         Cart = wxID_HIGHEST + 1,
         Eject, Prg, Disk, Reset, Pause, Shot, Pal, Ntsc, Lle, Hle,
@@ -47,6 +47,7 @@ private:
         Fullscreen, Warp, RomDir, PauseInactive, CaptureClick,
         FilterSmooth, FilterSharp, FilterCrisp, FilterTv,
         TvSettings, Open, KeyboardSettings, ShowToolbar, Kofi,
+        Tape, TapePlay, TapeStop, TapeRewind, TapeEject,   // TapePlay.. in App_TapeControl order
     };
 
     // Saved names of the Settings > Screen Type choices, in menu order (they match ScreenType).

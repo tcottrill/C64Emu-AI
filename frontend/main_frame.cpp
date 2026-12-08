@@ -212,12 +212,24 @@ void MainFrame::tick(wxTimerEvent&) {
     bar->Check(Scale1 + state_.scale - 1, true);
     bar->Check(state_.port == 1 ? Port1 : Port2, true);
     bar->Check(Arrows + state_.scheme, true);
+    const bool tape_in = (state_.tape & 1) != 0, tape_play = (state_.tape & 2) != 0;
+    bar->Enable(TapePlay, tape_in && !(state_.tape & 4));
+    bar->Check(TapePlay, tape_play);
+    bar->Enable(TapeStop, tape_play);
+    bar->Enable(TapeRewind, tape_in);
+    bar->Enable(TapeEject, tape_in);
     const char* run_state = state_.warp ? "Warp" : "Running";
     if (state_.paused) {
         run_state = manual_pause_ ? "Paused" : "Paused (inactive)";
     }
-    SetStatusText(wxString::Format("%s | %s | %s | %llu frames", state_.pal ? "PAL" : "NTSC",
-                                   state_.lle ? "1541" : "HLE", run_state,
+    // The datasette's state, only while a tape is attached.
+    const char* tape_state = !tape_in              ? ""
+                             : (state_.tape & 4)   ? " | Tape: end"
+                             : !tape_play          ? " | Tape: stopped"
+                             : (state_.tape & 8)   ? " | Tape: playing"
+                                                   : " | Tape: play (motor off)";
+    SetStatusText(wxString::Format("%s | %s | %s%s | %llu frames", state_.pal ? "PAL" : "NTSC",
+                                   state_.lle ? "1541" : "HLE", run_state, tape_state,
                                    static_cast<unsigned long long>(state_.frames)));
     update_drive_light();    // also while a dialog is open: the timer keeps running
     canvas_->Refresh(false);

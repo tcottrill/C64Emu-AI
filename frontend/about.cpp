@@ -5,7 +5,6 @@
 #include <wx/generic/aboutdlgg.h>
 #include <wx/dcbuffer.h>
 #include <wx/graphics.h>
-#include <wx/mstream.h>
 #include "kofi_cup.h"
 #include <algorithm>
 #include <cmath>
@@ -109,9 +108,7 @@ public:
  explicit KofiButton(wxWindow* parent, bool compactForm = false)
   : wxControl(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE), compact(compactForm)
  {
-  if (!wxImage::FindHandler(wxBITMAP_TYPE_PNG)) wxImage::AddHandler(new wxPNGHandler);
-  wxMemoryInputStream in(kofiCup, sizeof kofiCup);
-  cup.LoadFile(in, wxBITMAP_TYPE_PNG);
+  cup = imageFromPng(kofiCup, sizeof kofiCup);
   SetLabel("Support me on Ko-fi");
   SetBackgroundStyle(wxBG_STYLE_PAINT);
   SetCursor(wxCursor(wxCURSOR_HAND));

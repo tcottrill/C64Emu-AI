@@ -1,0 +1,8 @@
+{
+  "program": "C64Emu",
+  "root": "../..",
+  "scan": ["frontend"],
+  "skip_dirs": [],
+  "out_dir": "host/gl",
+  "extra_names": "tools/glgen/extra_names.txt"
+}
