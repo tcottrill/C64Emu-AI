@@ -399,7 +399,7 @@ $DF00-$DFFF  I/O 2 (cartridge expansion)
 ## Known Issues
 
 - Many European demos need PAL: if a demo hangs on a black or blank screen, switch to PAL
-- Light pen, datasette (TAP) and the 1571/1581 drives are not emulated
+- The light pen and the 1571/1581 drives are not emulated
 - Compatibility is high but not complete; reports of demos or disks that fail are welcome
 
 ---

@@ -1,3 +1,15 @@
+## C64Emu 0.5.0 - Datasette with TAP tape images (2026-12-10)
+
+- Datasette: File > Load Tape attaches a .tap tape image (TAP v0 and v1, PAL or NTSC, scaled to the
+  machine clock). Each pulse sets the CIA1 FLAG line, PLAY is the cassette sense on the 6510 port (bit 4)
+  and port bit 5 runs the motor, so the real KERNAL loads the tape
+- A Tape menu with the datasette's keys (Play, Stop, Rewind, Eject); the tape's state is in the status bar
+- Open (Ctrl+O) and drag and drop recognise .tap files
+- The emulator fast-forwards while the tape motor runs; [Tape] WarpWhilePlaying=0 in the ini turns that off
+- The bundled GLEW is replaced by a small generated OpenGL loader (host/gl, tools/glgen)
+- vs2022.bat generates the solution for the newest Visual Studio installed
+- New test: test_tape_load checks the TAP reader and has the real KERNAL load a generated tape, PAL and NTSC
+
 ## C64Emu - Windows/Linux frontend, bit-level 1541 and review fixes (2026-11-26)
 
 ### Frontend and platform

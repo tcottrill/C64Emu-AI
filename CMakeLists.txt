@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 # The one place the version is written: About, VERSIONINFO, the installer and the
 # release file names all read it from here.
-project(C64Emu VERSION 0.4.0 LANGUAGES C CXX)
+project(C64Emu VERSION 0.5.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Visual Studio solutions (tools/make-vs2022.ps1): wx's projects go in solution folders.
